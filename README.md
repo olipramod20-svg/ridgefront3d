@@ -6,21 +6,17 @@ Open-world 3D browser game built with Three.js and hosted free on GitHub Pages.
 
 ---
 
-## 4-Part Realism & Physics Upgrade Status
+## Latest Update: 2-Part Traffic, Map & Solid Collision Upgrade
 
 | Part | Files Updated | Key Features | Status |
 | :--- | :--- | :--- | :--- |
-| **Part 1** | `js/world.js` | Bridge deck height fix (`RF.getSurfaceY`), 3 advanced bridges (Central Twin-Pylon, North Bay Long Cable-Stayed, South Arch), marked roads & crosswalks, 4,200 instanced 3D green grass tufts, animated traffic lights, electricity poles + wires, 4 tower types, tight exact colliders | Pushed ✅ |
-| **Part 2** | `js/cities.js` | Upgraded Metro City & Harbor City + **New 3rd City: Crestview Bay**, varied-height skyscrapers (14m–62m), 4 named factories (`RIDGEFRONT STEEL`, `HARBOR CARGO WORKS`, `APEX MOTORS`, `SKYLINE TEXTILES`), 2 basketball courts, 2 football pitches, 3 city-side gardens, pier & lighthouse | Pushed ✅ |
-| **Part 3** | `js/village.js`, `js/npcs.js` | 7 varied-height enterable Heritage Village houses (tight doorway/wall collision), stone well, market stalls, crop gardens, 14 articulated human NPCs, Web Audio SFX (`boom`/`thud`/`chime`) | Pushed ✅ |
-| **Part 4** | `js/vehicles.js`, `js/main.js`, `README.md` | 4-wheel hill pitch & roll physics, bridge-safe vehicle & player snapping, zero-gap exact collision, **8–9 hit progressive damage + massive blast/explosion**, Fast Travel to Crestview Bay/Factories/Playgrounds, live on-screen `P1–P4` badge, blank-screen fix | Pushed ✅ |
+| **Traffic Upgrade Part 1** | `js/vehicles.js`, `README.md` | Tiny non-blocking smoke puffs, 8 vehicle types (Car, Sedan, Taxi, SUV, Truck, Bus, Bike, Cycle), **20 live AI traffic vehicles obeying red/green traffic lights**, 4 painted parking lots, no crosswalk spawns | Pushed ✅ |
+| **Traffic Upgrade Part 2** | `js/main.js`, `README.md` | Solid player-vs-vehicle collision (no walking inside bikes/cars!), **Top-Left Full Tactical Map with roads & City Names**, `M` key Big Map, speedometer | Next up |
 
 ---
 
-## Controls
-- **WASD / Arrow Keys:** Move / Drive
-- **Mouse Drag:** Look around
-- **Shift:** Sprint / Boost
-- **Space:** Jump / Brake / Climb (Plane)
-- **E:** Enter/Exit Vehicle or Talk to NPC
-- **R:** Repair / Respawn Vehicle
+## Previous 4-Part Realism Upgrade (All Live ✅)
+- **Part 1 (`js/world.js`):** Bridge deck fix, 3 advanced bridges, marked roads, 4,200 grass tufts, traffic lights, electricity poles, 4 towers, tight colliders.
+- **Part 2 (`js/cities.js`):** Metro City, Harbor City, **Crestview Bay (3rd City)**, 4 named factories, 2 basketball courts, 2 football pitches, 3 side gardens.
+- **Part 3 (`js/village.js`, `js/npcs.js`):** 7 varied-height enterable houses, stone well, market stalls, crop gardens, 14 articulated human NPCs, Web Audio SFX.
+- **Part 4 (`js/vehicles.js`, `js/main.js`):** 4-wheel hill pitch/roll physics, 9-hit blast/explosion, Fast Travel, live `P1–P4` badge.
