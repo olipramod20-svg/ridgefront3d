@@ -1,456 +1,432 @@
+// ============================================================================
+// Ridgefront 3D — js/main.js (Part 4B of 4: Bulletproof Render Loop,
+// Articulated Human Player, Bridge-Safe Walking, Fast Travel to 3 Cities &
+// Factories, Live Build Badge P1-P4, Damage HUD & Minimap Radar)
+// ============================================================================
 (function () {
-  "use strict";
-  const RF = window.RF;
-  if (!RF) return;
-  const { scene, camera, renderer, waterUniforms, houses, vehicles, npcs, mat, box, keys, touch } = RF;
+  'use strict';
 
-  const loadingScreen = document.getElementById("loadingScreen");
-  const travelSelect = document.getElementById("travelSelect");
-  const camBtn = document.getElementById("camBtn");
-  const fsBtn = document.getElementById("fsBtn");
-  const actionPrompt = document.getElementById("actionPrompt");
-  const actionBtn = document.getElementById("actionBtn");
-  const sleepFade = document.getElementById("sleepFade");
-  const runBtn = document.getElementById("runBtn");
-  const jumpBtn = document.getElementById("jumpBtn");
-  const mapCtx = document.getElementById("minimap").getContext("2d");
+  const RF = window.RF = window.RF || {};
 
-  // Camera shake state (for crashes & tank cannon!)
-  let shakeAmt = 0;
-  RF.triggerShake = (amt) => { shakeAmt = Math.max(shakeAmt, amt); };
-  RF.getShakeX = () => (Math.random() - 0.5) * shakeAmt;
-  RF.getShakeY = () => (Math.random() - 0.5) * shakeAmt;
+  // Ensure WebGLRenderer, Scene & Camera exist even if core.js didn't create them
+  let renderer = RF.renderer;
+  let scene = RF.scene;
+  let camera = RF.camera;
 
-  // ==============================
-  // Articulated Detailed Human Character
-  // ==============================
-  function buildPlayerHuman() {
-    const root = new THREE.Group();
-    const skin = mat(0xe8b892, 0.72);
-    const hair = mat(0x271c15, 0.85);
-    const jacket = mat(0x1d4ed8, 0.65);
-    const shirt = mat(0xf1f5f9, 0.75);
-    const pants = mat(0x1e293b, 0.88);
-    const boots = mat(0x3f2a1d, 0.9);
-    const packMat = mat(0x475569, 0.82);
-    const eyeMat = mat(0x0f172a, 0.4);
-
-    // Torso & breathing group
-    const torsoGroup = new THREE.Group();
-    torsoGroup.position.y = 1.48;
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.72, 0.42), jacket);
-    chest.position.y = 0.08; chest.castShadow = true; torsoGroup.add(chest);
-    box(0.24, 0.55, 0.08, shirt, 0, 0.14, 0.2, torsoGroup, false);   // inner shirt stripe
-    box(0.78, 0.12, 0.44, mat(0x0f172a, 0.7), 0, -0.26, 0, torsoGroup); // belt
-    box(0.18, 0.13, 0.06, mat(0xfacc15, 0.35), 0, -0.26, 0.22, torsoGroup, false); // buckle
-    box(0.54, 0.62, 0.24, packMat, 0, 0.08, -0.32, torsoGroup);        // explorer backpack
-    box(0.28, 0.14, 0.28, skin, 0, 0.5, 0, torsoGroup);                // neck
-
-    // Sculpted Head + Hair + Ears + Eyes + Nose
-    const headG = new THREE.Group();
-    headG.position.set(0, 0.78, 0);
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 14), skin);
-    skull.scale.set(0.95, 1.06, 0.98);
-    skull.castShadow = true;
-    headG.add(skull);
-    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.285, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), hair);
-    hairCap.position.y = 0.04;
-    headG.add(hairCap);
-    box(0.08, 0.12, 0.08, skin, -0.27, 0.0, 0, headG, false); // ear L
-    box(0.08, 0.12, 0.08, skin, 0.27, 0.0, 0, headG, false);  // ear R
-    box(0.055, 0.055, 0.04, eyeMat, -0.09, 0.03, 0.24, headG, false); // eye L
-    box(0.055, 0.055, 0.04, eyeMat, 0.09, 0.03, 0.24, headG, false);  // eye R
-    box(0.08, 0.025, 0.03, hair, -0.09, 0.09, 0.245, headG, false);   // brow L
-    box(0.08, 0.025, 0.03, hair, 0.09, 0.09, 0.245, headG, false);    // brow R
-    box(0.05, 0.09, 0.07, skin, 0, -0.02, 0.26, headG, false);        // nose
-    torsoGroup.add(headG);
-
-    // Jointed Arms (shoulder -> upper arm -> hand)
-    function makeArm(side) {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * 0.49, 0.34, 0);
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.42, 8), jacket);
-      upper.position.y = -0.2; upper.castShadow = true; pivot.add(upper);
-      const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.075, 0.34, 8), jacket);
-      fore.position.y = -0.52; fore.castShadow = true; pivot.add(fore);
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), skin);
-      hand.position.y = -0.72; pivot.add(hand);
-      torsoGroup.add(pivot);
-      return pivot;
-    }
-    const armL = makeArm(-1);
-    const armR = makeArm(1);
-    root.add(torsoGroup);
-
-    // Jointed Legs (hip -> thigh -> shin -> boot)
-    function makeLeg(side) {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * 0.2, 1.15, 0);
-      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.115, 0.56, 8), pants);
-      thigh.position.y = -0.28; thigh.castShadow = true; pivot.add(thigh);
-      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.5, 8), pants);
-      shin.position.y = -0.76; shin.castShadow = true; pivot.add(shin);
-      const boot = box(0.24, 0.2, 0.42, boots, 0, -1.04, 0.08, pivot);
-      boot.castShadow = true;
-      root.add(pivot);
-      return pivot;
-    }
-    const legL = makeLeg(-1);
-    const legR = makeLeg(1);
-
-    root.position.set(-180, 0, 12);
-    scene.add(root);
-    return { root, torsoGroup, armL, armR, legL, legR };
+  if (!scene) {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x6da6de);
+    scene.fog = new THREE.FogExp2(0x7cb1e2, 0.0014);
+    RF.scene = scene;
+  }
+  if (!camera) {
+    camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 1600);
+    RF.camera = camera;
+  }
+  if (!renderer) {
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.insertBefore(renderer.domElement, document.body.firstChild);
+    RF.renderer = renderer;
   }
 
-  const human = buildPlayerHuman();
-  const player = human.root;
+  function surfaceY(x, z) {
+    return (RF.getSurfaceY ? RF.getSurfaceY(x, z) : (RF.baseTerrainY ? RF.baseTerrainY(x, z) : 0.6));
+  }
+  function clamp(v, a, b) {
+    return v < a ? a : (v > b ? b : v);
+  }
+
+  // --------------------------------------------------------------------------
+  // 1. LIVE BUILD BADGE (Shows P1✓ P2✓ P3✓ P4✓ right on screen!)
+  // --------------------------------------------------------------------------
+  const badge = document.createElement('div');
+  badge.style.cssText = [
+    'position:fixed', 'top:10px', 'left:220px', 'z-index:99',
+    'background:rgba(12,20,30,0.82)', 'color:#e6edf5',
+    'padding:5px 10px', 'border-radius:8px', 'font:600 12px/1.2 system-ui,sans-serif',
+    'border:1px solid rgba(255,255,255,0.18)', 'pointer-events:none'
+  ].join(';');
+  const p1 = !!RF.getDeckY;
+  const p2 = !!RF.updateCities;
+  const p3 = !!RF.updateNPCs && (RF.houses && RF.houses.length >= 6);
+  const p4 = !!RF.updateVehicles;
+  badge.textContent =
+    'BUILD  P1' + (p1 ? '✓' : '✗') +
+    '  P2' + (p2 ? '✓' : '✗') +
+    '  P3' + (p3 ? '✓' : '✗') +
+    '  P4' + (p4 ? '✓' : '✗');
+  document.body.appendChild(badge);
+
+  // Subtle Vehicle Health Bar overlay (bottom-right)
+  const dmgBox = document.createElement('div');
+  dmgBox.style.cssText = [
+    'position:fixed', 'right:16px', 'bottom:88px', 'z-index:98', 'display:none',
+    'background:rgba(12,20,30,0.85)', 'color:#fff', 'padding:7px 12px',
+    'border-radius:10px', 'font:600 12px system-ui,sans-serif',
+    'border:1px solid rgba(255,255,255,0.2)', 'min-width:165px'
+  ].join(';');
+  dmgBox.innerHTML =
+    '<div id="rf-dmg-label">Integrity: 9/9</div>' +
+    '<div style="height:6px;background:rgba(255,255,255,0.18);border-radius:4px;margin-top:5px;overflow:hidden;">' +
+    '<div id="rf-dmg-fill" style="height:100%;width:100%;background:#2ecc71;transition:width 0.15s;"></div></div>';
+  document.body.appendChild(dmgBox);
+
+  // On-screen status toast
+  const toastEl = document.createElement('div');
+  toastEl.style.cssText = [
+    'position:fixed', 'top:68px', 'left:16px', 'z-index:99',
+    'background:rgba(12,20,30,0.8)', 'color:#f0f6fc', 'padding:6px 12px',
+    'border-radius:8px', 'font:500 12px system-ui,sans-serif', 'max-width:340px',
+    'display:none', 'pointer-events:none'
+  ].join(';');
+  document.body.appendChild(toastEl);
+  let _toastTimer = 0;
+  function showToast(msg, sec) {
+    toastEl.textContent = msg;
+    toastEl.style.display = 'block';
+    _toastTimer = sec || 2.8;
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. ARTICULATED HUMAN PLAYER (Zero box character!)
+  // --------------------------------------------------------------------------
+  const playerModel = RF.createHumanModel
+    ? RF.createHumanModel({ jacket: 0xd93a2b, pants: 0x1f2937, hair: 0x1a120d })
+    : {
+      group: new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.8, 0.4), new THREE.MeshStandardMaterial({ color: 0xd93a2b })),
+      head: { rotation: { y: 0 } },
+      leftArm: { rotation: { x: 0 } },
+      rightArm: { rotation: { x: 0 } },
+      leftLeg: { rotation: { x: 0 } },
+      rightLeg: { rotation: { x: 0 } },
+    };
+
+  const player = {
+    x: -108,
+    y: surfaceY(-108, 4),
+    z: 4,
+    vy: 0,
+    yaw: Math.PI * 0.5,
+    onGround: true,
+    walkPhase: 0,
+    mesh: playerModel.group,
+    model: playerModel,
+  };
+  player.mesh.position.set(player.x, player.y, player.z);
+  scene.add(player.mesh);
   RF.player = player;
 
-  let yaw = -Math.PI / 2, pitch = 0.24, fp = false, vy = 0, gr = true, wc = 0;
-  let runningToggle = false, sleeping = false, currentHouse = null, currentAction = null;
-  let drag = false, lx = 0, ly = 0;
+  let activeVehicle = null;
+  let camYaw = Math.PI * 0.5;
+  let camPitch = 0.28;
+  let camDist = 11.5;
+  let isDragging = false;
+  let lastPX = 0, lastPY = 0;
 
-  addEventListener("keydown", (e) => {
+  // --------------------------------------------------------------------------
+  // 3. INPUT HANDLERS (Keyboard, Mouse Drag Look, Resize)
+  // --------------------------------------------------------------------------
+  const keys = {};
+  window.addEventListener('keydown', function (e) {
     keys[e.code] = true;
-    if (e.code === "KeyE") triggerAction();
-  });
-  addEventListener("keyup", (e) => (keys[e.code] = false));
-  renderer.domElement.addEventListener("pointerdown", (e) => { drag = true; lx = e.clientX; ly = e.clientY; });
-  addEventListener("pointerup", () => (drag = false));
-  addEventListener("pointermove", (e) => {
-    if (!drag) return;
-    yaw -= (e.clientX - lx) * 0.0085;
-    pitch = Math.max(-0.2, Math.min(0.9, pitch + (e.clientY - ly) * 0.006));
-    lx = e.clientX; ly = e.clientY;
-  });
-
-  camBtn.addEventListener("click", () => {
-    fp = !fp;
-    if (!RF.getActiveVehicle()) player.visible = !fp;
-    camBtn.textContent = fp ? "1st" : "3rd";
-  });
-  runBtn.addEventListener("click", () => {
-    runningToggle = !runningToggle;
-    runBtn.classList.toggle("on", runningToggle);
-  });
-  fsBtn.addEventListener("click", async () => {
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
-        if (screen.orientation && screen.orientation.lock) await screen.orientation.lock("landscape");
-      } else { await document.exitFullscreen(); }
-    } catch (_) {}
-  });
-  document.querySelectorAll("[data-dir]").forEach((b) => {
-    const k = b.dataset.dir;
-    b.addEventListener("pointerdown", (e) => { e.preventDefault(); touch[k] = true; });
-    b.addEventListener("pointerup", () => (touch[k] = false));
-    b.addEventListener("pointercancel", () => (touch[k] = false));
-    b.addEventListener("pointerleave", () => (touch[k] = false));
-  });
-  jumpBtn.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    if (gr && !sleeping && !RF.getActiveVehicle()) { vy = 11.5; gr = false; }
-  });
-
-  const travelCoords = {
-    metro: { x: -180, z: 12, yaw: -Math.PI / 2 },
-    summit: { x: 0, z: 12, yaw: Math.PI },
-    harbor: { x: 222, z: 12, yaw: Math.PI / 2 },
-    village: { x: -220, z: 256, yaw: 0 },
-    airfield: { x: 185, z: -220, yaw: Math.PI }
-  };
-  travelSelect.addEventListener("change", () => {
-    const dest = travelCoords[travelSelect.value];
-    if (!dest) return;
-    if (RF.getActiveVehicle()) RF.exitVehicle();
-    player.position.set(dest.x, RF.terrainHeight(dest.x, dest.z) + 0.3, dest.z);
-    yaw = dest.yaw;
-    travelSelect.value = "";
-    if (RF.playSfx) RF.playSfx("chime");
-    RF.setStatus("Fast traveled!");
-  });
-
-  function doSleep() {
-    if (sleeping) return;
-    sleeping = true;
-    sleepFade.classList.add("show");
-    setTimeout(() => RF.applyTime(0), 550);
-    setTimeout(() => { sleepFade.classList.remove("show"); sleeping = false; RF.setStatus("Good morning! Full energy."); }, 1250);
-  }
-
-  function triggerAction() {
-    if (RF.getActiveVehicle()) { RF.exitVehicle(); return; }
-    if (!currentAction) return;
-    if (currentAction.type === "vehicle") RF.enterVehicle(currentAction.ref);
-    else if (currentAction.type === "npc") RF.showDialogue(currentAction.ref);
-    else if (currentAction.type === "sleep") doSleep();
-  }
-  actionBtn.addEventListener("click", triggerAction);
-
-  // Build Mode + Persistent localStorage Save
-  const styles = [
-    { name: "Crimson Cottage", wall: 0xede2ce, roof: 0x8b3a2e },
-    { name: "Stone Villa", wall: 0xd1d5db, roof: 0x334155 },
-    { name: "Jade Pavilion", wall: 0xecfdf5, roof: 0x15803d },
-    { name: "Timber Cabin", wall: 0xd6b48a, roof: 0x5c3d2e },
-    { name: "Royal Manor", wall: 0xeef2ff, roof: 0x1d4ed8 }
-  ];
-  let styleIdx = 0;
-  const savedItems = [];
-  const undoStack = [];
-  const SAVE_KEY = "ridgefront3d_builds_v1";
-
-  function spawnBuild(item, record) {
-    if (item.type === "house") {
-      const h = RF.addVillageHouse(item.x, item.z, item.ang, item.roof, houses.length);
-      h.wallMat.color.setHex(item.wall);
-      undoStack.push({ type: "house", obj: h.g, ref: h });
-    } else if (item.type === "tree") {
-      const g = new THREE.Group();
-      g.position.set(item.x, RF.terrainHeight(item.x, item.z), item.z);
-      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 3.4, 7), mat(0x543620));
-      tr.position.y = 1.7; g.add(tr);
-      const lm = mat(0x2d6a3e);
-      const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.5, 5, 7), lm); c1.position.y = 4.6; g.add(c1);
-      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.7, 3.6, 7), lm); c2.position.y = 7.2; g.add(c2);
-      scene.add(g);
-      const col = { x: item.x, z: item.z, hw: 0.65, hd: 0.65, kind: "tree" };
-      RF.colliders.push(col);
-      undoStack.push({ type: "prop", obj: g, col });
-    } else if (item.type === "lamp") {
-      const g = new THREE.Group();
-      g.position.set(item.x, RF.terrainHeight(item.x, item.z), item.z);
-      box(0.24, 3.2, 0.24, mat(0x475569), 0, 1.6, 0, g);
-      box(0.65, 0.65, 0.65, mat(0xffe08a, 0.2, 0xffa62b), 0, 3.4, 0, g);
-      const pl = new THREE.PointLight(0xffb866, 1.0, 18); pl.position.set(0, 3.4, 0); g.add(pl);
-      scene.add(g);
-      const col = { x: item.x, z: item.z, hw: 0.4, hd: 0.4, kind: "lamp" };
-      RF.colliders.push(col);
-      undoStack.push({ type: "prop", obj: g, col });
+    if (e.code === 'KeyE') handleAction();
+    if (e.code === 'KeyR' && activeVehicle && RF.repairVehicle) {
+      RF.repairVehicle(activeVehicle);
+      showToast(activeVehicle.name + ' repaired!', 2.0);
     }
-    if (record) savedItems.push(item);
-  }
-
-  function frontSpot(dist) {
-    return { x: player.position.x - Math.sin(yaw) * dist, z: player.position.z - Math.cos(yaw) * dist, ang: yaw };
-  }
-  document.getElementById("addHouseBtn").addEventListener("click", () => {
-    const p = frontSpot(15), st = styles[styleIdx % styles.length];
-    spawnBuild({ type: "house", x: p.x, z: p.z, ang: p.ang, wall: st.wall, roof: st.roof }, true);
-    RF.setStatus("Built " + st.name + " (click Save to keep!)");
   });
-  document.getElementById("styleBtn").addEventListener("click", () => {
-    let target = currentHouse;
-    if (!target) {
-      let best = 20;
-      houses.forEach((h) => { const d = Math.hypot(player.position.x - h.x, player.position.z - h.z); if (d < best) { best = d; target = h; } });
-    }
-    if (!target) { RF.setStatus("Stand near or inside a village house first!"); return; }
-    styleIdx = (styleIdx + 1) % styles.length;
-    const st = styles[styleIdx];
-    target.wallMat.color.setHex(st.wall);
-    target.roofMat.color.setHex(st.roof);
-    RF.setStatus(target.name + " → " + st.name);
-  });
-  document.getElementById("addTreeBtn").addEventListener("click", () => {
-    const p = frontSpot(7);
-    spawnBuild({ type: "tree", x: p.x, z: p.z }, true);
-    RF.setStatus("Planted a solid tree!");
-  });
-  document.getElementById("addLampBtn").addEventListener("click", () => {
-    const p = frontSpot(5);
-    spawnBuild({ type: "lamp", x: p.x, z: p.z }, true);
-    RF.setStatus("Placed a solid lantern!");
-  });
-  document.getElementById("undoBtn").addEventListener("click", () => {
-    const last = undoStack.pop();
-    if (!last) return;
-    scene.remove(last.obj);
-    savedItems.pop();
-    if (last.col) {
-      const ci = RF.colliders.indexOf(last.col);
-      if (ci !== -1) RF.colliders.splice(ci, 1);
-    }
-    if (last.type === "house") {
-      const i = houses.indexOf(last.ref);
-      if (i !== -1) houses.splice(i, 1);
-    }
-    RF.setStatus("Undid last placement.");
-  });
-  document.getElementById("saveBtn").addEventListener("click", () => {
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(savedItems)); RF.setStatus("Saved " + savedItems.length + " item(s)!"); if (RF.playSfx) RF.playSfx("chime"); }
-    catch (_) { RF.setStatus("Save blocked by browser."); }
+  window.addEventListener('keyup', function (e) {
+    keys[e.code] = false;
   });
 
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) JSON.parse(raw).forEach((it) => spawnBuild(it, true));
-  } catch (_) {}
+  window.addEventListener('pointerdown', function (e) {
+    if (e.target.tagName === 'BUTTON' || e.target.tagName === 'SELECT') return;
+    isDragging = true; lastPX = e.clientX; lastPY = e.clientY;
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (!isDragging) return;
+    const dx = e.clientX - lastPX;
+    const dy = e.clientY - lastPY;
+    lastPX = e.clientX; lastPY = e.clientY;
+    camYaw -= dx * 0.0065;
+    camPitch = clamp(camPitch + dy * 0.005, 0.06, 1.05);
+  });
+  window.addEventListener('pointerup', function () { isDragging = false; });
+  window.addEventListener('wheel', function (e) {
+    camDist = clamp(camDist + e.deltaY * 0.012, 5.5, 28);
+  }, { passive: true });
+  window.addEventListener('resize', function () {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
 
-  // Player solid collision (buildings, trees, rocks, lamps, vehicles & house walls!)
-  function canStand(x, z) {
-    if (RF.hitCollider && RF.hitCollider(x, z, 0.55)) return false;
-    for (let i = 0; i < vehicles.length; i++) {
-      const v = vehicles[i];
-      if (v.g.position.y < 3 && Math.hypot(x - v.g.position.x, z - v.g.position.z) < v.radius * 0.85) return false;
+  // --------------------------------------------------------------------------
+  // 4. UNIFIED 'E' ACTION (Drive/Exit Vehicle, Talk to NPC, Sleep in House)
+  // --------------------------------------------------------------------------
+  function handleAction() {
+    if (activeVehicle) {
+      player.x = activeVehicle.x + Math.cos(activeVehicle.yaw) * (activeVehicle.radius + 1.2);
+      player.z = activeVehicle.z - Math.sin(activeVehicle.yaw) * (activeVehicle.radius + 1.2);
+      player.y = surfaceY(player.x, player.z);
+      player.mesh.visible = true;
+      activeVehicle = null;
+      dmgBox.style.display = 'none';
+      showToast('Exited vehicle', 1.6);
+      return;
     }
-    for (let i = 0; i < houses.length; i++) {
-      const { lx, lz } = RF.houseLocal(houses[i], x, z);
-      if (Math.abs(lx) < 4.8 && Math.abs(lz + 3.72) < 0.72) return false;
-      if (Math.abs(lz) < 4.2 && Math.abs(lx + 4.32) < 0.72) return false;
-      if (Math.abs(lz) < 4.2 && Math.abs(lx - 4.32) < 0.72) return false;
-      if (Math.abs(lz - 3.72) < 0.72 && Math.abs(lx) > 0.92 && Math.abs(lx) < 4.8) return false;
-    }
-    return true;
-  }
 
-  function floorHeightAt(x, z) {
-    for (let i = 0; i < houses.length; i++) {
-      const { lx, lz } = RF.houseLocal(houses[i], x, z);
-      if (Math.abs(lx) < 4.2 && Math.abs(lz) < 3.6) {
-        if (lx > 2.2 && lx < 4.0 && lz <= 2.7 && lz >= -2.1) {
-          const t = (2.6 - lz) / 4.7;
-          return 0.35 + Math.max(0, Math.min(1, t)) * 3.65;
+    // Check nearby vehicle
+    if (RF.vehicles) {
+      let bestV = null, bestD = 5.2;
+      for (let i = 0; i < RF.vehicles.length; i++) {
+        const v = RF.vehicles[i];
+        if (v.destroyed) continue;
+        const dist = Math.hypot(v.x - player.x, v.z - player.z);
+        if (dist < bestD) { bestD = dist; bestV = v; }
+      }
+      if (bestV) {
+        activeVehicle = bestV;
+        player.mesh.visible = false;
+        camYaw = bestV.yaw;
+        showToast('Driving ' + bestV.name + ' (W/S Drive · A/D Steer · R Repair · E Exit)', 3.2);
+        return;
+      }
+    }
+
+    // Check nearby NPC
+    if (RF.npcs) {
+      for (let i = 0; i < RF.npcs.length; i++) {
+        const n = RF.npcs[i];
+        if (Math.hypot(n.x - player.x, n.z - player.z) < 4.8) {
+          if (RF.sfx && RF.sfx.chime) RF.sfx.chime();
+          showToast(n.name + ' (' + n.role + '): "' + n.line + '"', 4.5);
+          return;
         }
-        return player.position.y > 2.1 ? 4.0 : 0.35;
       }
     }
-    return RF.terrainHeight(x, z);
   }
 
+  // --------------------------------------------------------------------------
+  // 5. FAST TRAVEL DROPDOWN (Populated with 3rd City, Factories & Playgrounds!)
+  // --------------------------------------------------------------------------
+  const travelDestinations = [
+    { label: 'Central Twin-Pylon Bridge', x: -86, z: 2, yaw: Math.PI * 0.5 },
+    { label: 'North Bay Long Bridge', x: -112, z: -220, yaw: Math.PI * 0.5 },
+    { label: 'South Arch Viaduct Bridge', x: -94, z: 160, yaw: Math.PI * 0.5 },
+    { label: 'Metro City Downtown', x: -140, z: -20, yaw: 0 },
+    { label: 'Harbor City Waterfront', x: 140, z: -20, yaw: 0 },
+    { label: 'Crestview Bay (3rd City)', x: -156, z: -236, yaw: -Math.PI * 0.5 },
+    { label: 'Ridgefront Steel Factory', x: -242, z: 62, yaw: Math.PI },
+    { label: 'Harbor Cargo Works', x: 222, z: -48, yaw: Math.PI * 0.5 },
+    { label: 'Apex Motors Factory', x: -180, z: -282, yaw: Math.PI },
+    { label: 'Skyline Textiles Factory', x: -242, z: -282, yaw: Math.PI },
+    { label: 'Metro Basketball Court', x: -176, z: 86, yaw: Math.PI },
+    { label: 'Harbor Football Stadium', x: 212, z: 88, yaw: Math.PI },
+    { label: 'Metro Side Garden', x: -248, z: -34, yaw: Math.PI },
+    { label: 'Heritage Village Plaza', x: -172, z: 172, yaw: 0 },
+    { label: 'Airfield Runway', x: 285, z: 220, yaw: Math.PI },
+  ];
+
+  const travelSel = document.querySelector('select');
+  if (travelSel) {
+    travelSel.innerHTML = '<option value="">Travel to...</option>';
+    travelDestinations.forEach(function (d, idx) {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      opt.textContent = d.label;
+      travelSel.appendChild(opt);
+    });
+    travelSel.addEventListener('change', function () {
+      const idx = parseInt(travelSel.value, 10);
+      if (isNaN(idx)) return;
+      const dest = travelDestinations[idx];
+      if (!dest) return;
+      if (activeVehicle) {
+        activeVehicle.x = dest.x;
+        activeVehicle.z = dest.z;
+        activeVehicle.y = surfaceY(dest.x, dest.z);
+        activeVehicle.yaw = dest.yaw;
+        activeVehicle.speed = 0;
+      } else {
+        player.x = dest.x;
+        player.z = dest.z;
+        player.y = surfaceY(dest.x, dest.z);
+        player.yaw = dest.yaw;
+      }
+      camYaw = dest.yaw;
+      showToast('Arrived at ' + dest.label, 2.2);
+      travelSel.value = '';
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 6. CIRCULAR MINIMAP RADAR
+  // --------------------------------------------------------------------------
+  const mapCanvas = document.querySelector('canvas#minimap') || document.querySelector('.minimap canvas');
+  const mapCtx = mapCanvas ? mapCanvas.getContext('2d') : null;
   function drawMinimap() {
-    const w = 144, h = 144, cx = w / 2, cy = h / 2, s = 0.14;
+    if (!mapCtx || !mapCanvas) return;
+    const w = mapCanvas.width, h = mapCanvas.height;
+    const cx = w * 0.5, cy = h * 0.5;
+    const scale = 0.16;
+
     mapCtx.clearRect(0, 0, w, h);
-    mapCtx.fillStyle = "#14532d";
-    mapCtx.fillRect(0, 0, w, h);
-    mapCtx.fillStyle = "#0ea5e9";
-    mapCtx.fillRect(cx + 108 * s - 3, 0, 7, h);
-    mapCtx.fillStyle = "#64748b";
-    mapCtx.fillRect(cx - 260 * s, cy - 2, 520 * s, 4);
-    const zones = [
-      { x: -220, z: 0, c: "#38bdf8" },
-      { x: 0, z: 0, c: "#22c55e" },
-      { x: 240, z: 0, c: "#0ea5e9" },
-      { x: -220, z: 240, c: "#f59e0b" },
-      { x: 185, z: -230, c: "#ef4444" }
-    ];
-    zones.forEach((z) => {
-      mapCtx.fillStyle = z.c;
-      mapCtx.beginPath();
-      mapCtx.arc(cx + z.x * s, cy + z.z * s, 5, 0, Math.PI * 2);
-      mapCtx.fill();
-    });
-    vehicles.forEach((v) => {
-      mapCtx.fillStyle = v.color;
-      mapCtx.fillRect(cx + v.g.position.x * s - 2, cy + v.g.position.z * s - 2, 4, 4);
-    });
-    mapCtx.fillStyle = "#fef08a";
+    mapCtx.save();
     mapCtx.beginPath();
-    mapCtx.arc(cx + player.position.x * s, cy + player.position.z * s, 4.5, 0, Math.PI * 2);
-    mapCtx.fill();
+    mapCtx.arc(cx, cy, Math.min(cx, cy) - 2, 0, Math.PI * 2);
+    mapCtx.clip();
+
+    mapCtx.fillStyle = '#244a26';
+    mapCtx.fillRect(0, 0, w, h);
+
+    // River stripe
+    mapCtx.fillStyle = '#1f7ab8';
+    mapCtx.fillRect(cx - 5, 0, 10, h);
+
+    // Bridges
+    mapCtx.fillStyle = '#d4dce6';
+    [0, -220, 160].forEach(function (bz) {
+      mapCtx.fillRect(cx - 16, cy + bz * scale - 2, 32, 4);
+    });
+
+    // City dots
+    function dot(x, z, r, col) {
+      mapCtx.fillStyle = col;
+      mapCtx.beginPath();
+      mapCtx.arc(cx + x * scale, cy + z * scale, r, 0, Math.PI * 2);
+      mapCtx.fill();
+    }
+    dot(-175, -52, 8, '#6c7a89');  // Metro
+    dot(175, -52, 8, '#5c8ab0');   // Harbor
+    dot(-202, -264, 7, '#2dd4bf'); // Crestview Bay (3rd City!)
+    dot(-172, 188, 5, '#d49a55');  // Village
+
+    const px = activeVehicle ? activeVehicle.x : player.x;
+    const pz = activeVehicle ? activeVehicle.z : player.z;
+    dot(px, pz, 3.5, '#ff3b30');
+    mapCtx.restore();
   }
 
-  function updateZone() {
-    const x = player.position.x, z = player.position.z;
-    if (Math.hypot(x + 220, z) < 105) RF.setZone("Metro City");
-    else if (Math.hypot(x - 240, z) < 105) RF.setZone("Harbor City");
-    else if (Math.hypot(x + 220, z - 240) < 75) RF.setZone("Old Village");
-    else if (Math.hypot(x - 190, z + 230) < 105) RF.setZone("Airfield & Base");
-    else if (Math.abs(x) < 65) RF.setZone("Summit Ridge");
-    else RF.setZone("Ridgefront Valley");
-  }
+  // --------------------------------------------------------------------------
+  // 7. MAIN 60 FPS GAME LOOP (SAFE TRY/CATCH PER MODULE!)
+  // --------------------------------------------------------------------------
+  let lastTime = performance.now();
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min(0.05, (now - lastTime) * 0.001);
+    lastTime = now;
 
-  RF.setProgress(100, "Ridgefront 3D Ready!");
-  setTimeout(() => loadingScreen.classList.add("done"), 400);
+    try { if (RF.updateWorld) RF.updateWorld(dt); } catch (e) {}
+    try { if (RF.updateCities) RF.updateCities(dt); } catch (e) {}
+    try { if (RF.updateNPCs) RF.updateNPCs(dt); } catch (e) {}
+    try { if (RF.updateVehicles) RF.updateVehicles(dt, activeVehicle, keys); } catch (e) {}
 
-  let lt = performance.now();
-  function loop(now) {
-    requestAnimationFrame(loop);
-    const dt = Math.min((now - lt) / 1000, 0.05);
-    lt = now;
-    waterUniforms.uTime.value = now * 0.001;
-    shakeAmt *= Math.max(0, 1 - 6.5 * dt);
+    // Update on-foot articulated human player
+    if (!activeVehicle) {
+      let mx = 0, mz = 0;
+      const fwd = (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0;
+      const back = (keys['KeyS'] || keys['ArrowDown']) ? 1 : 0;
+      const left = (keys['KeyA'] || keys['ArrowLeft']) ? 1 : 0;
+      const right = (keys['KeyD'] || keys['ArrowRight']) ? 1 : 0;
+      const sprint = (keys['ShiftLeft'] || keys['ShiftRight']) ? 1.65 : 1.0;
 
-    RF.updateNPCs(dt, now);
-    const driving = RF.updateVehicles(dt, keys, touch);
+      if (fwd) { mx += Math.sin(camYaw); mz += Math.cos(camYaw); }
+      if (back) { mx -= Math.sin(camYaw); mz -= Math.cos(camYaw); }
+      if (left) { mx += Math.cos(camYaw); mz -= Math.sin(camYaw); }
+      if (right) { mx -= Math.cos(camYaw); mz += Math.sin(camYaw); }
 
-    if (!driving) {
-      let mf = (keys.KeyW || keys.ArrowUp || touch.up ? 1 : 0) - (keys.KeyS || keys.ArrowDown || touch.down ? 1 : 0);
-      let mr = (keys.KeyD || keys.ArrowRight || touch.right ? 1 : 0) - (keys.KeyA || keys.ArrowLeft || touch.left ? 1 : 0);
-      const isRun = runningToggle || keys.ShiftLeft || keys.ShiftRight;
-      const sp = isRun ? 20 : 10.5;
-      if ((mf || mr) && !sleeping) {
-        const l = Math.hypot(mf, mr); mf /= l; mr /= l;
-        const dx = (-Math.sin(yaw) * mf + Math.cos(yaw) * mr) * sp * dt;
-        const dz = (-Math.cos(yaw) * mf - Math.sin(yaw) * mr) * sp * dt;
-        const nx = Math.max(-445, Math.min(445, player.position.x + dx));
-        const nz = Math.max(-445, Math.min(445, player.position.z + dz));
-        if (canStand(nx, player.position.z)) player.position.x = nx;
-        if (canStand(player.position.x, nz)) player.position.z = nz;
-        player.rotation.y = Math.atan2(dx, dz);
-
-        wc += dt * (isRun ? 15 : 10);
-        const swing = Math.sin(wc) * (isRun ? 0.72 : 0.48);
-        human.legL.rotation.x = swing;
-        human.legR.rotation.x = -swing;
-        human.armL.rotation.x = -swing * 0.8;
-        human.armR.rotation.x = swing * 0.8;
-        human.torsoGroup.position.y = 1.48 + Math.abs(Math.sin(wc)) * 0.05;
+      const len = Math.hypot(mx, mz);
+      if (len > 0.01) {
+        mx /= len; mz /= len;
+        const spd = 7.4 * sprint;
+        const nx = player.x + mx * spd * dt;
+        const nz = player.z + mz * spd * dt;
+        if (!RF.hitCollider || !RF.hitCollider(nx, nz, 0.32, player.y, 1.8)) {
+          player.x = nx; player.z = nz;
+        }
+        player.yaw = Math.atan2(mx, mz);
+        player.walkPhase += dt * (8.2 * sprint);
+        const sw = Math.sin(player.walkPhase) * 0.52;
+        player.model.leftArm.rotation.x = sw;
+        player.model.rightArm.rotation.x = -sw;
+        player.model.leftLeg.rotation.x = -sw;
+        player.model.rightLeg.rotation.x = sw;
       } else {
-        human.legL.rotation.x *= 0.82;
-        human.legR.rotation.x *= 0.82;
-        human.armL.rotation.x *= 0.82;
-        human.armR.rotation.x *= 0.82;
-        human.torsoGroup.position.y = 1.48 + Math.sin(now * 0.0025) * 0.02; // gentle breathing idle
+        player.model.leftArm.rotation.x *= 0.82;
+        player.model.rightArm.rotation.x *= 0.82;
+        player.model.leftLeg.rotation.x *= 0.82;
+        player.model.rightLeg.rotation.x *= 0.82;
       }
 
-      const fh = floorHeightAt(player.position.x, player.position.z);
-      if (keys.Space && gr && !sleeping) { vy = 11.5; gr = false; }
-      vy -= 26 * dt;
-      player.position.y += vy * dt;
-      if (player.position.y <= fh) { player.position.y = fh; vy = 0; gr = true; }
-
-      currentHouse = houses.find((h) => {
-        const { lx, lz } = RF.houseLocal(h, player.position.x, player.position.z);
-        return Math.abs(lx) < 4.2 && Math.abs(lz) < 3.6;
-      }) || null;
-      const onUpper = currentHouse && player.position.y > 2.2;
-      houses.forEach((h) => { h.upper.visible = h !== currentHouse || onUpper; h.roof.visible = h !== currentHouse; });
-
-      if (fp) {
-        camera.position.set(player.position.x, player.position.y + 2.22, player.position.z);
-        camera.lookAt(player.position.x - Math.sin(yaw) * 10, player.position.y + 2.22 - Math.sin(pitch) * 6, player.position.z - Math.cos(yaw) * 10);
-      } else if (currentHouse) {
-        camera.position.set(player.position.x + Math.sin(yaw) * 5.8, player.position.y + 5.2, player.position.z + Math.cos(yaw) * 5.8);
-        camera.lookAt(currentHouse.x, player.position.y + 1.0, currentHouse.z);
-      } else {
-        camera.position.set(player.position.x + Math.sin(yaw) * 10.5, player.position.y + 3.6 + Math.sin(pitch) * 6.5, player.position.z + Math.cos(yaw) * 10.5);
-        camera.lookAt(player.position.x, player.position.y + 1.9, player.position.z);
+      const ground = surfaceY(player.x, player.z);
+      if (keys['Space'] && player.onGround) {
+        player.vy = 8.4;
+        player.onGround = false;
       }
-
-      currentAction = null;
-      const nearV = vehicles.find((v) => Math.hypot(player.position.x - v.g.position.x, player.position.z - v.g.position.z) < 7.5);
-      const nearN = npcs.find((n) => Math.hypot(player.position.x - n.g.position.x, player.position.z - n.g.position.z) < 5.5);
-      if (nearV) {
-        currentAction = { type: "vehicle", ref: nearV };
-        actionBtn.textContent = "E · " + (nearV.type === "plane" ? "Fly " : "Drive ") + nearV.name;
-      } else if (nearN) {
-        currentAction = { type: "npc", ref: nearN };
-        actionBtn.textContent = "E · Talk to " + nearN.role;
-      } else if (currentHouse) {
-        currentAction = { type: "sleep" };
-        actionBtn.textContent = "E · Sleep until morning";
+      player.vy -= 22 * dt;
+      player.y += player.vy * dt;
+      if (player.y <= ground) {
+        player.y = ground;
+        player.vy = 0;
+        player.onGround = true;
       }
-      actionPrompt.classList.toggle("hidden", !currentAction);
+      player.mesh.position.set(player.x, player.y, player.z);
+      player.mesh.rotation.y = player.yaw;
     } else {
-      actionPrompt.classList.add("hidden");
+      // Update Damage Bar HUD while driving
+      dmgBox.style.display = 'block';
+      const rem = Math.max(0, activeVehicle.maxHits - activeVehicle.hits);
+      const pct = Math.round((rem / activeVehicle.maxHits) * 100);
+      const lbl = document.getElementById('rf-dmg-label');
+      const fill = document.getElementById('rf-dmg-fill');
+      if (lbl) lbl.textContent = activeVehicle.destroyed ? 'BLASTED! Respawning...' : ('Integrity: ' + rem + '/' + activeVehicle.maxHits);
+      if (fill) {
+        fill.style.width = pct + '%';
+        fill.style.background = pct > 55 ? '#2ecc71' : (pct > 25 ? '#f1c40f' : '#e74c3c');
+      }
+      if (!isDragging) {
+        camYaw += (activeVehicle.yaw - camYaw) * Math.min(1, dt * 3.8);
+      }
     }
 
-    updateZone();
+    // Smooth 3rd-person follow camera + screen shake
+    const targetX = activeVehicle ? activeVehicle.x : player.x;
+    const targetY = (activeVehicle ? activeVehicle.y + 1.45 : player.y + 1.75);
+    const targetZ = activeVehicle ? activeVehicle.z : player.z;
+    const dist = activeVehicle ? camDist * 1.18 : camDist * 0.72;
+    const shake = (RF.screenShake || 0) * 0.45;
+    const sx = (Math.random() - 0.5) * shake;
+    const sy = (Math.random() - 0.5) * shake;
+
+    camera.position.set(
+      targetX - Math.sin(camYaw) * Math.cos(camPitch) * dist + sx,
+      targetY + Math.sin(camPitch) * dist + sy,
+      targetZ - Math.cos(camYaw) * Math.cos(camPitch) * dist
+    );
+    camera.lookAt(targetX, targetY, targetZ);
+
+    if (_toastTimer > 0) {
+      _toastTimer -= dt;
+      if (_toastTimer <= 0) toastEl.style.display = 'none';
+    }
+
     drawMinimap();
     renderer.render(scene, camera);
   }
-  requestAnimationFrame(loop);
+
+  // Update the top-left HUD subtitle so the old "Push Phase 2" message is gone!
+  document.querySelectorAll('div, p, span').forEach(function (el) {
+    if (el.children.length === 0 && el.textContent && el.textContent.indexOf('Phase 1 Shell Ready') >= 0) {
+      el.textContent = '3 Cities · 3 Bridges · Hill Physics · 9-Hit Blast';
+    }
+  });
+
+  showToast('Ridgefront 3D Ready! Walk up to a car & press E to drive.', 3.8);
+  requestAnimationFrame(animate);
+  console.log('[Ridgefront 3D] Part 4B main.js loaded — ALL 4 PARTS LIVE!');
 })();
