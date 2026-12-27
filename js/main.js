@@ -2,7 +2,7 @@
   "use strict";
   const RF = window.RF;
   if (!RF) return;
-  const { scene, camera, renderer, waterUniforms, colliders, houses, vehicles, npcs, mat, box, keys, touch } = RF;
+  const { scene, camera, renderer, waterUniforms, houses, vehicles, npcs, mat, box, keys, touch } = RF;
 
   const loadingScreen = document.getElementById("loadingScreen");
   const travelSelect = document.getElementById("travelSelect");
@@ -15,26 +15,102 @@
   const jumpBtn = document.getElementById("jumpBtn");
   const mapCtx = document.getElementById("minimap").getContext("2d");
 
-  // Playable Character
-  const player = new THREE.Group();
-  player.position.set(-180, 0, 12);
-  box(0.95, 1.25, 0.52, mat(0x1d4ed8, 0.72), 0, 1.42, 0, player);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 12), mat(0xf1c27d, 0.8));
-  head.position.y = 2.38;
-  player.add(head);
-  const hat = new THREE.Mesh(new THREE.ConeGeometry(0.68, 0.34, 10), mat(0xd4a373, 0.88));
-  hat.position.y = 2.78;
-  player.add(hat);
-  const legL = box(0.32, 0.86, 0.32, mat(0x1e293b), -0.22, 0.43, 0, player);
-  const legR = box(0.32, 0.86, 0.32, mat(0x1e293b), 0.22, 0.43, 0, player);
-  scene.add(player);
+  // Camera shake state (for crashes & tank cannon!)
+  let shakeAmt = 0;
+  RF.triggerShake = (amt) => { shakeAmt = Math.max(shakeAmt, amt); };
+  RF.getShakeX = () => (Math.random() - 0.5) * shakeAmt;
+  RF.getShakeY = () => (Math.random() - 0.5) * shakeAmt;
+
+  // ==============================
+  // Articulated Detailed Human Character
+  // ==============================
+  function buildPlayerHuman() {
+    const root = new THREE.Group();
+    const skin = mat(0xe8b892, 0.72);
+    const hair = mat(0x271c15, 0.85);
+    const jacket = mat(0x1d4ed8, 0.65);
+    const shirt = mat(0xf1f5f9, 0.75);
+    const pants = mat(0x1e293b, 0.88);
+    const boots = mat(0x3f2a1d, 0.9);
+    const packMat = mat(0x475569, 0.82);
+    const eyeMat = mat(0x0f172a, 0.4);
+
+    // Torso & breathing group
+    const torsoGroup = new THREE.Group();
+    torsoGroup.position.y = 1.48;
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.72, 0.42), jacket);
+    chest.position.y = 0.08; chest.castShadow = true; torsoGroup.add(chest);
+    box(0.24, 0.55, 0.08, shirt, 0, 0.14, 0.2, torsoGroup, false);   // inner shirt stripe
+    box(0.78, 0.12, 0.44, mat(0x0f172a, 0.7), 0, -0.26, 0, torsoGroup); // belt
+    box(0.18, 0.13, 0.06, mat(0xfacc15, 0.35), 0, -0.26, 0.22, torsoGroup, false); // buckle
+    box(0.54, 0.62, 0.24, packMat, 0, 0.08, -0.32, torsoGroup);        // explorer backpack
+    box(0.28, 0.14, 0.28, skin, 0, 0.5, 0, torsoGroup);                // neck
+
+    // Sculpted Head + Hair + Ears + Eyes + Nose
+    const headG = new THREE.Group();
+    headG.position.set(0, 0.78, 0);
+    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 14), skin);
+    skull.scale.set(0.95, 1.06, 0.98);
+    skull.castShadow = true;
+    headG.add(skull);
+    const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.285, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), hair);
+    hairCap.position.y = 0.04;
+    headG.add(hairCap);
+    box(0.08, 0.12, 0.08, skin, -0.27, 0.0, 0, headG, false); // ear L
+    box(0.08, 0.12, 0.08, skin, 0.27, 0.0, 0, headG, false);  // ear R
+    box(0.055, 0.055, 0.04, eyeMat, -0.09, 0.03, 0.24, headG, false); // eye L
+    box(0.055, 0.055, 0.04, eyeMat, 0.09, 0.03, 0.24, headG, false);  // eye R
+    box(0.08, 0.025, 0.03, hair, -0.09, 0.09, 0.245, headG, false);   // brow L
+    box(0.08, 0.025, 0.03, hair, 0.09, 0.09, 0.245, headG, false);    // brow R
+    box(0.05, 0.09, 0.07, skin, 0, -0.02, 0.26, headG, false);        // nose
+    torsoGroup.add(headG);
+
+    // Jointed Arms (shoulder -> upper arm -> hand)
+    function makeArm(side) {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.49, 0.34, 0);
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.42, 8), jacket);
+      upper.position.y = -0.2; upper.castShadow = true; pivot.add(upper);
+      const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.075, 0.34, 8), jacket);
+      fore.position.y = -0.52; fore.castShadow = true; pivot.add(fore);
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), skin);
+      hand.position.y = -0.72; pivot.add(hand);
+      torsoGroup.add(pivot);
+      return pivot;
+    }
+    const armL = makeArm(-1);
+    const armR = makeArm(1);
+    root.add(torsoGroup);
+
+    // Jointed Legs (hip -> thigh -> shin -> boot)
+    function makeLeg(side) {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.2, 1.15, 0);
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.115, 0.56, 8), pants);
+      thigh.position.y = -0.28; thigh.castShadow = true; pivot.add(thigh);
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.095, 0.5, 8), pants);
+      shin.position.y = -0.76; shin.castShadow = true; pivot.add(shin);
+      const boot = box(0.24, 0.2, 0.42, boots, 0, -1.04, 0.08, pivot);
+      boot.castShadow = true;
+      root.add(pivot);
+      return pivot;
+    }
+    const legL = makeLeg(-1);
+    const legR = makeLeg(1);
+
+    root.position.set(-180, 0, 12);
+    scene.add(root);
+    return { root, torsoGroup, armL, armR, legL, legR };
+  }
+
+  const human = buildPlayerHuman();
+  const player = human.root;
   RF.player = player;
 
   let yaw = -Math.PI / 2, pitch = 0.24, fp = false, vy = 0, gr = true, wc = 0;
   let runningToggle = false, sleeping = false, currentHouse = null, currentAction = null;
   let drag = false, lx = 0, ly = 0;
 
-  // Input listeners
   addEventListener("keydown", (e) => {
     keys[e.code] = true;
     if (e.code === "KeyE") triggerAction();
@@ -78,7 +154,6 @@
     if (gr && !sleeping && !RF.getActiveVehicle()) { vy = 11.5; gr = false; }
   });
 
-  // Fast Travel Dropdown
   const travelCoords = {
     metro: { x: -180, z: 12, yaw: -Math.PI / 2 },
     summit: { x: 0, z: 12, yaw: Math.PI },
@@ -90,14 +165,13 @@
     const dest = travelCoords[travelSelect.value];
     if (!dest) return;
     if (RF.getActiveVehicle()) RF.exitVehicle();
-    player.position.set(dest.x, RF.terrainHeight(dest.x, dest.z) + 0.4, dest.z);
+    player.position.set(dest.x, RF.terrainHeight(dest.x, dest.z) + 0.3, dest.z);
     yaw = dest.yaw;
     travelSelect.value = "";
-    RF.playSfx && RF.playSfx("chime");
+    if (RF.playSfx) RF.playSfx("chime");
     RF.setStatus("Fast traveled!");
   });
 
-  // Sleep sequence
   function doSleep() {
     if (sleeping) return;
     sleeping = true;
@@ -106,7 +180,6 @@
     setTimeout(() => { sleepFade.classList.remove("show"); sleeping = false; RF.setStatus("Good morning! Full energy."); }, 1250);
   }
 
-  // Unified Action Button (E / Click)
   function triggerAction() {
     if (RF.getActiveVehicle()) { RF.exitVehicle(); return; }
     if (!currentAction) return;
@@ -118,7 +191,7 @@
 
   // Build Mode + Persistent localStorage Save
   const styles = [
-    { name: "Crimson Cottage", wall: 0xf1e7d5, roof: 0x8b3a2e },
+    { name: "Crimson Cottage", wall: 0xede2ce, roof: 0x8b3a2e },
     { name: "Stone Villa", wall: 0xd1d5db, roof: 0x334155 },
     { name: "Jade Pavilion", wall: 0xecfdf5, roof: 0x15803d },
     { name: "Timber Cabin", wall: 0xd6b48a, roof: 0x5c3d2e },
@@ -137,13 +210,15 @@
     } else if (item.type === "tree") {
       const g = new THREE.Group();
       g.position.set(item.x, RF.terrainHeight(item.x, item.z), item.z);
-      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 3.2, 6), mat(0x5c3e26));
-      tr.position.y = 1.6; g.add(tr);
+      const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 3.4, 7), mat(0x543620));
+      tr.position.y = 1.7; g.add(tr);
       const lm = mat(0x2d6a3e);
-      const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.5, 5, 6), lm); c1.position.y = 4.5; g.add(c1);
-      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.7, 3.6, 6), lm); c2.position.y = 7; g.add(c2);
+      const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.5, 5, 7), lm); c1.position.y = 4.6; g.add(c1);
+      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.7, 3.6, 7), lm); c2.position.y = 7.2; g.add(c2);
       scene.add(g);
-      undoStack.push({ type: "prop", obj: g });
+      const col = { x: item.x, z: item.z, hw: 0.65, hd: 0.65, kind: "tree" };
+      RF.colliders.push(col);
+      undoStack.push({ type: "prop", obj: g, col });
     } else if (item.type === "lamp") {
       const g = new THREE.Group();
       g.position.set(item.x, RF.terrainHeight(item.x, item.z), item.z);
@@ -151,7 +226,9 @@
       box(0.65, 0.65, 0.65, mat(0xffe08a, 0.2, 0xffa62b), 0, 3.4, 0, g);
       const pl = new THREE.PointLight(0xffb866, 1.0, 18); pl.position.set(0, 3.4, 0); g.add(pl);
       scene.add(g);
-      undoStack.push({ type: "prop", obj: g });
+      const col = { x: item.x, z: item.z, hw: 0.4, hd: 0.4, kind: "lamp" };
+      RF.colliders.push(col);
+      undoStack.push({ type: "prop", obj: g, col });
     }
     if (record) savedItems.push(item);
   }
@@ -160,9 +237,9 @@
     return { x: player.position.x - Math.sin(yaw) * dist, z: player.position.z - Math.cos(yaw) * dist, ang: yaw };
   }
   document.getElementById("addHouseBtn").addEventListener("click", () => {
-    const p = frontSpot(14), st = styles[styleIdx % styles.length];
+    const p = frontSpot(15), st = styles[styleIdx % styles.length];
     spawnBuild({ type: "house", x: p.x, z: p.z, ang: p.ang, wall: st.wall, roof: st.roof }, true);
-    RF.setStatus("Built " + st.name + " (click Save to keep forever!)");
+    RF.setStatus("Built " + st.name + " (click Save to keep!)");
   });
   document.getElementById("styleBtn").addEventListener("click", () => {
     let target = currentHouse;
@@ -180,18 +257,22 @@
   document.getElementById("addTreeBtn").addEventListener("click", () => {
     const p = frontSpot(7);
     spawnBuild({ type: "tree", x: p.x, z: p.z }, true);
-    RF.setStatus("Planted a tree!");
+    RF.setStatus("Planted a solid tree!");
   });
   document.getElementById("addLampBtn").addEventListener("click", () => {
     const p = frontSpot(5);
     spawnBuild({ type: "lamp", x: p.x, z: p.z }, true);
-    RF.setStatus("Placed a lantern!");
+    RF.setStatus("Placed a solid lantern!");
   });
   document.getElementById("undoBtn").addEventListener("click", () => {
     const last = undoStack.pop();
     if (!last) return;
     scene.remove(last.obj);
     savedItems.pop();
+    if (last.col) {
+      const ci = RF.colliders.indexOf(last.col);
+      if (ci !== -1) RF.colliders.splice(ci, 1);
+    }
     if (last.type === "house") {
       const i = houses.indexOf(last.ref);
       if (i !== -1) houses.splice(i, 1);
@@ -199,21 +280,21 @@
     RF.setStatus("Undid last placement.");
   });
   document.getElementById("saveBtn").addEventListener("click", () => {
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(savedItems)); RF.setStatus("Saved " + savedItems.length + " custom item(s)!"); RF.playSfx && RF.playSfx("chime"); }
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(savedItems)); RF.setStatus("Saved " + savedItems.length + " item(s)!"); if (RF.playSfx) RF.playSfx("chime"); }
     catch (_) { RF.setStatus("Save blocked by browser."); }
   });
 
-  // Restore saved builds on load
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (raw) JSON.parse(raw).forEach((it) => spawnBuild(it, true));
   } catch (_) {}
 
-  // Collision checks
+  // Player solid collision (buildings, trees, rocks, lamps, vehicles & house walls!)
   function canStand(x, z) {
-    for (let i = 0; i < colliders.length; i++) {
-      const c = colliders[i];
-      if (Math.abs(x - c.x) < c.hw && Math.abs(z - c.z) < c.hd) return false;
+    if (RF.hitCollider && RF.hitCollider(x, z, 0.55)) return false;
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (v.g.position.y < 3 && Math.hypot(x - v.g.position.x, z - v.g.position.z) < v.radius * 0.85) return false;
     }
     for (let i = 0; i < houses.length; i++) {
       const { lx, lz } = RF.houseLocal(houses[i], x, z);
@@ -239,19 +320,15 @@
     return RF.terrainHeight(x, z);
   }
 
-  // Minimap Radar
   function drawMinimap() {
     const w = 144, h = 144, cx = w / 2, cy = h / 2, s = 0.14;
     mapCtx.clearRect(0, 0, w, h);
     mapCtx.fillStyle = "#14532d";
     mapCtx.fillRect(0, 0, w, h);
-    // River strip
     mapCtx.fillStyle = "#0ea5e9";
     mapCtx.fillRect(cx + 108 * s - 3, 0, 7, h);
-    // Highway
     mapCtx.fillStyle = "#64748b";
     mapCtx.fillRect(cx - 260 * s, cy - 2, 520 * s, 4);
-    // Zone dots
     const zones = [
       { x: -220, z: 0, c: "#38bdf8" },
       { x: 0, z: 0, c: "#22c55e" },
@@ -265,12 +342,10 @@
       mapCtx.arc(cx + z.x * s, cy + z.z * s, 5, 0, Math.PI * 2);
       mapCtx.fill();
     });
-    // Vehicle markers
     vehicles.forEach((v) => {
       mapCtx.fillStyle = v.color;
       mapCtx.fillRect(cx + v.g.position.x * s - 2, cy + v.g.position.z * s - 2, 4, 4);
     });
-    // Player marker
     mapCtx.fillStyle = "#fef08a";
     mapCtx.beginPath();
     mapCtx.arc(cx + player.position.x * s, cy + player.position.z * s, 4.5, 0, Math.PI * 2);
@@ -287,9 +362,8 @@
     else RF.setZone("Ridgefront Valley");
   }
 
-  // Finish loading screen
-  RF.setProgress(100, "Welcome to Ridgefront 3D!");
-  setTimeout(() => loadingScreen.classList.add("done"), 450);
+  RF.setProgress(100, "Ridgefront 3D Ready!");
+  setTimeout(() => loadingScreen.classList.add("done"), 400);
 
   let lt = performance.now();
   function loop(now) {
@@ -297,6 +371,7 @@
     const dt = Math.min((now - lt) / 1000, 0.05);
     lt = now;
     waterUniforms.uTime.value = now * 0.001;
+    shakeAmt *= Math.max(0, 1 - 6.5 * dt);
 
     RF.updateNPCs(dt, now);
     const driving = RF.updateVehicles(dt, keys, touch);
@@ -310,16 +385,25 @@
         const l = Math.hypot(mf, mr); mf /= l; mr /= l;
         const dx = (-Math.sin(yaw) * mf + Math.cos(yaw) * mr) * sp * dt;
         const dz = (-Math.cos(yaw) * mf - Math.sin(yaw) * mr) * sp * dt;
-        const nx = Math.max(-440, Math.min(440, player.position.x + dx));
-        const nz = Math.max(-440, Math.min(440, player.position.z + dz));
+        const nx = Math.max(-445, Math.min(445, player.position.x + dx));
+        const nz = Math.max(-445, Math.min(445, player.position.z + dz));
         if (canStand(nx, player.position.z)) player.position.x = nx;
         if (canStand(player.position.x, nz)) player.position.z = nz;
         player.rotation.y = Math.atan2(dx, dz);
+
         wc += dt * (isRun ? 15 : 10);
-        legL.rotation.x = Math.sin(wc) * 0.55;
-        legR.rotation.x = -Math.sin(wc) * 0.55;
+        const swing = Math.sin(wc) * (isRun ? 0.72 : 0.48);
+        human.legL.rotation.x = swing;
+        human.legR.rotation.x = -swing;
+        human.armL.rotation.x = -swing * 0.8;
+        human.armR.rotation.x = swing * 0.8;
+        human.torsoGroup.position.y = 1.48 + Math.abs(Math.sin(wc)) * 0.05;
       } else {
-        legL.rotation.x *= 0.8; legR.rotation.x *= 0.8;
+        human.legL.rotation.x *= 0.82;
+        human.legR.rotation.x *= 0.82;
+        human.armL.rotation.x *= 0.82;
+        human.armR.rotation.x *= 0.82;
+        human.torsoGroup.position.y = 1.48 + Math.sin(now * 0.0025) * 0.02; // gentle breathing idle
       }
 
       const fh = floorHeightAt(player.position.x, player.position.z);
@@ -336,17 +420,16 @@
       houses.forEach((h) => { h.upper.visible = h !== currentHouse || onUpper; h.roof.visible = h !== currentHouse; });
 
       if (fp) {
-        camera.position.set(player.position.x, player.position.y + 2.25, player.position.z);
-        camera.lookAt(player.position.x - Math.sin(yaw) * 10, player.position.y + 2.25 - Math.sin(pitch) * 6, player.position.z - Math.cos(yaw) * 10);
+        camera.position.set(player.position.x, player.position.y + 2.22, player.position.z);
+        camera.lookAt(player.position.x - Math.sin(yaw) * 10, player.position.y + 2.22 - Math.sin(pitch) * 6, player.position.z - Math.cos(yaw) * 10);
       } else if (currentHouse) {
         camera.position.set(player.position.x + Math.sin(yaw) * 5.8, player.position.y + 5.2, player.position.z + Math.cos(yaw) * 5.8);
         camera.lookAt(currentHouse.x, player.position.y + 1.0, currentHouse.z);
       } else {
-        camera.position.set(player.position.x + Math.sin(yaw) * 12, player.position.y + 4.2 + Math.sin(pitch) * 7, player.position.z + Math.cos(yaw) * 12);
-        camera.lookAt(player.position.x, player.position.y + 2.0, player.position.z);
+        camera.position.set(player.position.x + Math.sin(yaw) * 10.5, player.position.y + 3.6 + Math.sin(pitch) * 6.5, player.position.z + Math.cos(yaw) * 10.5);
+        camera.lookAt(player.position.x, player.position.y + 1.9, player.position.z);
       }
 
-      // Context action check: vehicle > npc > sleep
       currentAction = null;
       const nearV = vehicles.find((v) => Math.hypot(player.position.x - v.g.position.x, player.position.z - v.g.position.z) < 7.5);
       const nearN = npcs.find((n) => Math.hypot(player.position.x - n.g.position.x, player.position.z - n.g.position.z) < 5.5);
