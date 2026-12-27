@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Ridgefront 3D — Open World</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="loadingScreen">
+    <div class="load-card">
+      <div class="load-brand">RIDGEFRONT <span>3D</span></div>
+      <p id="loadText">Loading Metro City, Summit Ridge, Harbor City &amp; Village...</p>
+      <div class="load-bar"><div id="loadFill"></div></div>
+    </div>
+  </div>
+
+  <div id="hud">
+    <div class="hud-left">
+      <div class="zone-card">
+        <div class="zone-kicker">RIDGEFRONT 3D · <span id="timeBadge">DAY</span></div>
+        <div class="zone-name" id="zoneName">Summit Pass</div>
+      </div>
+      <div class="status-pill" id="statusText">Phase 1 Shell Ready · Push Phase 2 for 3D World!</div>
+    </div>
+
+    <div class="hud-right">
+      <select id="travelSelect" class="hud-select" aria-label="Fast travel destination">
+        <option value="">Travel to...</option>
+        <option value="metro">Metro City (West)</option>
+        <option value="summit">Summit Ridge (Hills)</option>
+        <option value="harbor">Harbor City (East)</option>
+        <option value="village">Old Village (SW)</option>
+        <option value="airfield">Airfield &amp; Base (NE)</option>
+      </select>
+      <button id="timeBtn" class="hud-btn" type="button">Sunset</button>
+      <button id="camBtn" class="hud-btn" type="button">3rd</button>
+      <button id="fsBtn" class="hud-btn" type="button" title="Fullscreen">⛶</button>
+    </div>
+  </div>
+
+  <div id="minimapWrap" aria-label="Minimap radar">
+    <canvas id="minimap" width="144" height="144"></canvas>
+    <div id="compassLabel">N</div>
+  </div>
+
+  <div id="actionPrompt" class="hidden">
+    <button id="actionBtn" type="button">E · Interact</button>
+  </div>
+
+  <div id="vehicleHud" class="hidden">
+    <div class="speed-box">
+      <span id="speedVal">0</span>
+      <small id="speedUnit">km/h</small>
+    </div>
+    <div class="veh-meta">
+      <div id="vehName">Sports Car</div>
+      <div id="vehHint">W/S Drive · A/D Steer · E Exit</div>
+    </div>
+    <button id="fireBtn" class="hidden" type="button">FIRE</button>
+  </div>
+
+  <div id="dialogueBox" class="hidden">
+    <div class="dlg-name" id="dlgName">Villager</div>
+    <div class="dlg-text" id="dlgText">Welcome to Ridgefront!</div>
+    <button id="dlgClose" type="button">Close</button>
+  </div>
+
+  <div id="buildBar">
+    <button id="addHouseBtn" type="button">+House</button>
+    <button id="styleBtn" type="button">Style</button>
+    <button id="addTreeBtn" type="button">+Tree</button>
+    <button id="addLampBtn" type="button">+Lamp</button>
+    <button id="undoBtn" type="button">Undo</button>
+    <button id="saveBtn" type="button">Save</button>
+  </div>
+
+  <div id="sleepFade"><span>Resting until morning...</span></div>
+
+  <div id="controlsHint">WASD Move · Drag Look · Shift Run · Space Jump/Brake · E Talk/Drive/Sleep</div>
+
+  <div id="touchUI">
+    <div class="dpad">
+      <button data-dir="up" type="button">▲</button>
+      <div class="dpad-mid">
+        <button data-dir="left" type="button">◀</button>
+        <button data-dir="down" type="button">▼</button>
+        <button data-dir="right" type="button">▶</button>
+      </div>
+    </div>
+    <div class="right-pad">
+      <button id="runBtn" class="run" type="button">RUN</button>
+      <button id="jumpBtn" class="jump" type="button">JUMP</button>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/cities.js"></script>
+  <script src="js/village.js"></script>
+  <script src="js/vehicles.js"></script>
+  <script src="js/npcs.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
