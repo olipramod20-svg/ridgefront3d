@@ -1,14 +1,51 @@
 // ============================================================================
-// Ridgefront 3D — js/main.js (Part 4B of 4: Bulletproof Render Loop,
-// Articulated Human Player, Bridge-Safe Walking, Fast Travel to 3 Cities &
-// Factories, Live Build Badge P1-P4, Damage HUD & Minimap Radar)
+// Ridgefront 3D — js/main.js (Bulletproof Loader Fix + Live Build Badge +
+// Articulated Player + Bridge-Safe Walking + Fast Travel + 60 FPS Loop)
 // ============================================================================
 (function () {
   'use strict';
 
   const RF = window.RF = window.RF || {};
 
-  // Ensure WebGLRenderer, Scene & Camera exist even if core.js didn't create them
+  // 1. IMMEDIATELY HIDE ANY OLD LOADING OVERLAY ("GLSL Shaders ready...")
+  function dismissLoaders() {
+    const selectors = [
+      '#loading', '#loader', '#loading-screen', '#splash',
+      '.loading', '.loader', '.loading-screen', '.splash'
+    ];
+    selectors.forEach(function (sel) {
+      document.querySelectorAll(sel).forEach(function (el) {
+        el.style.opacity = '0';
+        el.style.pointerEvents = 'none';
+        el.style.display = 'none';
+      });
+    });
+    // Fallback: hide any full-screen overlay containing loading text
+    document.querySelectorAll('div').forEach(function (el) {
+      if (el.children.length > 0 && el.textContent && el.textContent.indexOf('GLSL Shaders ready') >= 0) {
+        const st = window.getComputedStyle(el);
+        if (st.position === 'fixed' || st.position === 'absolute') {
+          el.style.display = 'none';
+        }
+      }
+    });
+  }
+  dismissLoaders();
+  setTimeout(dismissLoaders, 120);
+
+  // Visible error banner ONLY if a real JS error happens (no silent blank screen!)
+  window.addEventListener('error', function (ev) {
+    let errBar = document.getElementById('rf-err-bar');
+    if (!errBar) {
+      errBar = document.createElement('div');
+      errBar.id = 'rf-err-bar';
+      errBar.style.cssText = 'position:fixed;bottom:10px;left:10px;z-index:99999;background:#b91c1c;color:#fff;padding:6px 10px;border-radius:6px;font:12px monospace;max-width:480px;';
+      document.body.appendChild(errBar);
+    }
+    errBar.textContent = 'ERR: ' + (ev.message || 'Unknown error');
+  });
+
+  // Ensure WebGLRenderer, Scene, Camera & bright Sunlight exist
   let renderer = RF.renderer;
   let scene = RF.scene;
   let camera = RF.camera;
@@ -33,6 +70,17 @@
     RF.renderer = renderer;
   }
 
+  // Add safety lighting if scene has no lights yet
+  let hasLight = false;
+  scene.traverse(function (o) { if (o.isLight) hasLight = true; });
+  if (!hasLight) {
+    const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x3b5e2e, 0.95);
+    const sun = new THREE.DirectionalLight(0xfff5db, 1.35);
+    sun.position.set(160, 240, 140);
+    sun.castShadow = true;
+    scene.add(hemi, sun);
+  }
+
   function surfaceY(x, z) {
     return (RF.getSurfaceY ? RF.getSurfaceY(x, z) : (RF.baseTerrainY ? RF.baseTerrainY(x, z) : 0.6));
   }
@@ -40,15 +88,13 @@
     return v < a ? a : (v > b ? b : v);
   }
 
-  // --------------------------------------------------------------------------
-  // 1. LIVE BUILD BADGE (Shows P1✓ P2✓ P3✓ P4✓ right on screen!)
-  // --------------------------------------------------------------------------
+  // 2. LIVE BUILD BADGE (Shows P1✓ P2✓ P3✓ P4✓ right on screen!)
   const badge = document.createElement('div');
   badge.style.cssText = [
     'position:fixed', 'top:10px', 'left:220px', 'z-index:99',
-    'background:rgba(12,20,30,0.82)', 'color:#e6edf5',
+    'background:rgba(12,20,30,0.84)', 'color:#e6edf5',
     'padding:5px 10px', 'border-radius:8px', 'font:600 12px/1.2 system-ui,sans-serif',
-    'border:1px solid rgba(255,255,255,0.18)', 'pointer-events:none'
+    'border:1px solid rgba(255,255,255,0.2)', 'pointer-events:none'
   ].join(';');
   const p1 = !!RF.getDeckY;
   const p2 = !!RF.updateCities;
@@ -61,13 +107,13 @@
     '  P4' + (p4 ? '✓' : '✗');
   document.body.appendChild(badge);
 
-  // Subtle Vehicle Health Bar overlay (bottom-right)
+  // Vehicle Integrity / 9-Hit Blast Bar overlay (bottom-right)
   const dmgBox = document.createElement('div');
   dmgBox.style.cssText = [
     'position:fixed', 'right:16px', 'bottom:88px', 'z-index:98', 'display:none',
-    'background:rgba(12,20,30,0.85)', 'color:#fff', 'padding:7px 12px',
+    'background:rgba(12,20,30,0.86)', 'color:#fff', 'padding:7px 12px',
     'border-radius:10px', 'font:600 12px system-ui,sans-serif',
-    'border:1px solid rgba(255,255,255,0.2)', 'min-width:165px'
+    'border:1px solid rgba(255,255,255,0.2)', 'min-width:170px'
   ].join(';');
   dmgBox.innerHTML =
     '<div id="rf-dmg-label">Integrity: 9/9</div>' +
@@ -75,11 +121,11 @@
     '<div id="rf-dmg-fill" style="height:100%;width:100%;background:#2ecc71;transition:width 0.15s;"></div></div>';
   document.body.appendChild(dmgBox);
 
-  // On-screen status toast
+  // Toast notifications
   const toastEl = document.createElement('div');
   toastEl.style.cssText = [
     'position:fixed', 'top:68px', 'left:16px', 'z-index:99',
-    'background:rgba(12,20,30,0.8)', 'color:#f0f6fc', 'padding:6px 12px',
+    'background:rgba(12,20,30,0.82)', 'color:#f0f6fc', 'padding:6px 12px',
     'border-radius:8px', 'font:500 12px system-ui,sans-serif', 'max-width:340px',
     'display:none', 'pointer-events:none'
   ].join(';');
@@ -91,9 +137,7 @@
     _toastTimer = sec || 2.8;
   }
 
-  // --------------------------------------------------------------------------
-  // 2. ARTICULATED HUMAN PLAYER (Zero box character!)
-  // --------------------------------------------------------------------------
+  // 3. ARTICULATED HUMAN PLAYER
   const playerModel = RF.createHumanModel
     ? RF.createHumanModel({ jacket: 0xd93a2b, pants: 0x1f2937, hair: 0x1a120d })
     : {
@@ -127,9 +171,7 @@
   let isDragging = false;
   let lastPX = 0, lastPY = 0;
 
-  // --------------------------------------------------------------------------
-  // 3. INPUT HANDLERS (Keyboard, Mouse Drag Look, Resize)
-  // --------------------------------------------------------------------------
+  // 4. INPUTS
   const keys = {};
   window.addEventListener('keydown', function (e) {
     keys[e.code] = true;
@@ -139,9 +181,7 @@
       showToast(activeVehicle.name + ' repaired!', 2.0);
     }
   });
-  window.addEventListener('keyup', function (e) {
-    keys[e.code] = false;
-  });
+  window.addEventListener('keyup', function (e) { keys[e.code] = false; });
 
   window.addEventListener('pointerdown', function (e) {
     if (e.target.tagName === 'BUTTON' || e.target.tagName === 'SELECT') return;
@@ -165,9 +205,7 @@
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
 
-  // --------------------------------------------------------------------------
-  // 4. UNIFIED 'E' ACTION (Drive/Exit Vehicle, Talk to NPC, Sleep in House)
-  // --------------------------------------------------------------------------
+  // 5. UNIFIED 'E' ACTION
   function handleAction() {
     if (activeVehicle) {
       player.x = activeVehicle.x + Math.cos(activeVehicle.yaw) * (activeVehicle.radius + 1.2);
@@ -180,7 +218,6 @@
       return;
     }
 
-    // Check nearby vehicle
     if (RF.vehicles) {
       let bestV = null, bestD = 5.2;
       for (let i = 0; i < RF.vehicles.length; i++) {
@@ -198,7 +235,6 @@
       }
     }
 
-    // Check nearby NPC
     if (RF.npcs) {
       for (let i = 0; i < RF.npcs.length; i++) {
         const n = RF.npcs[i];
@@ -211,9 +247,7 @@
     }
   }
 
-  // --------------------------------------------------------------------------
-  // 5. FAST TRAVEL DROPDOWN (Populated with 3rd City, Factories & Playgrounds!)
-  // --------------------------------------------------------------------------
+  // 6. FAST TRAVEL DROPDOWN
   const travelDestinations = [
     { label: 'Central Twin-Pylon Bridge', x: -86, z: 2, yaw: Math.PI * 0.5 },
     { label: 'North Bay Long Bridge', x: -112, z: -220, yaw: Math.PI * 0.5 },
@@ -264,9 +298,7 @@
     });
   }
 
-  // --------------------------------------------------------------------------
-  // 6. CIRCULAR MINIMAP RADAR
-  // --------------------------------------------------------------------------
+  // 7. MINIMAP
   const mapCanvas = document.querySelector('canvas#minimap') || document.querySelector('.minimap canvas');
   const mapCtx = mapCanvas ? mapCanvas.getContext('2d') : null;
   function drawMinimap() {
@@ -283,28 +315,23 @@
 
     mapCtx.fillStyle = '#244a26';
     mapCtx.fillRect(0, 0, w, h);
-
-    // River stripe
     mapCtx.fillStyle = '#1f7ab8';
     mapCtx.fillRect(cx - 5, 0, 10, h);
-
-    // Bridges
     mapCtx.fillStyle = '#d4dce6';
     [0, -220, 160].forEach(function (bz) {
       mapCtx.fillRect(cx - 16, cy + bz * scale - 2, 32, 4);
     });
 
-    // City dots
     function dot(x, z, r, col) {
       mapCtx.fillStyle = col;
       mapCtx.beginPath();
       mapCtx.arc(cx + x * scale, cy + z * scale, r, 0, Math.PI * 2);
       mapCtx.fill();
     }
-    dot(-175, -52, 8, '#6c7a89');  // Metro
-    dot(175, -52, 8, '#5c8ab0');   // Harbor
-    dot(-202, -264, 7, '#2dd4bf'); // Crestview Bay (3rd City!)
-    dot(-172, 188, 5, '#d49a55');  // Village
+    dot(-175, -52, 8, '#6c7a89');
+    dot(175, -52, 8, '#5c8ab0');
+    dot(-202, -264, 7, '#2dd4bf');
+    dot(-172, 188, 5, '#d49a55');
 
     const px = activeVehicle ? activeVehicle.x : player.x;
     const pz = activeVehicle ? activeVehicle.z : player.z;
@@ -312,9 +339,7 @@
     mapCtx.restore();
   }
 
-  // --------------------------------------------------------------------------
-  // 7. MAIN 60 FPS GAME LOOP (SAFE TRY/CATCH PER MODULE!)
-  // --------------------------------------------------------------------------
+  // 8. MAIN 60 FPS RENDER LOOP
   let lastTime = performance.now();
   function animate(now) {
     requestAnimationFrame(animate);
@@ -326,19 +351,13 @@
     try { if (RF.updateNPCs) RF.updateNPCs(dt); } catch (e) {}
     try { if (RF.updateVehicles) RF.updateVehicles(dt, activeVehicle, keys); } catch (e) {}
 
-    // Update on-foot articulated human player
     if (!activeVehicle) {
       let mx = 0, mz = 0;
-      const fwd = (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0;
-      const back = (keys['KeyS'] || keys['ArrowDown']) ? 1 : 0;
-      const left = (keys['KeyA'] || keys['ArrowLeft']) ? 1 : 0;
-      const right = (keys['KeyD'] || keys['ArrowRight']) ? 1 : 0;
+      if (keys['KeyW'] || keys['ArrowUp']) { mx += Math.sin(camYaw); mz += Math.cos(camYaw); }
+      if (keys['KeyS'] || keys['ArrowDown']) { mx -= Math.sin(camYaw); mz -= Math.cos(camYaw); }
+      if (keys['KeyA'] || keys['ArrowLeft']) { mx += Math.cos(camYaw); mz -= Math.sin(camYaw); }
+      if (keys['KeyD'] || keys['ArrowRight']) { mx -= Math.cos(camYaw); mz += Math.sin(camYaw); }
       const sprint = (keys['ShiftLeft'] || keys['ShiftRight']) ? 1.65 : 1.0;
-
-      if (fwd) { mx += Math.sin(camYaw); mz += Math.cos(camYaw); }
-      if (back) { mx -= Math.sin(camYaw); mz -= Math.cos(camYaw); }
-      if (left) { mx += Math.cos(camYaw); mz -= Math.sin(camYaw); }
-      if (right) { mx -= Math.cos(camYaw); mz += Math.sin(camYaw); }
 
       const len = Math.hypot(mx, mz);
       if (len > 0.01) {
@@ -378,7 +397,6 @@
       player.mesh.position.set(player.x, player.y, player.z);
       player.mesh.rotation.y = player.yaw;
     } else {
-      // Update Damage Bar HUD while driving
       dmgBox.style.display = 'block';
       const rem = Math.max(0, activeVehicle.maxHits - activeVehicle.hits);
       const pct = Math.round((rem / activeVehicle.maxHits) * 100);
@@ -394,18 +412,14 @@
       }
     }
 
-    // Smooth 3rd-person follow camera + screen shake
     const targetX = activeVehicle ? activeVehicle.x : player.x;
-    const targetY = (activeVehicle ? activeVehicle.y + 1.45 : player.y + 1.75);
+    const targetY = activeVehicle ? activeVehicle.y + 1.45 : player.y + 1.75;
     const targetZ = activeVehicle ? activeVehicle.z : player.z;
     const dist = activeVehicle ? camDist * 1.18 : camDist * 0.72;
     const shake = (RF.screenShake || 0) * 0.45;
-    const sx = (Math.random() - 0.5) * shake;
-    const sy = (Math.random() - 0.5) * shake;
-
     camera.position.set(
-      targetX - Math.sin(camYaw) * Math.cos(camPitch) * dist + sx,
-      targetY + Math.sin(camPitch) * dist + sy,
+      targetX - Math.sin(camYaw) * Math.cos(camPitch) * dist + (Math.random() - 0.5) * shake,
+      targetY + Math.sin(camPitch) * dist + (Math.random() - 0.5) * shake,
       targetZ - Math.cos(camYaw) * Math.cos(camPitch) * dist
     );
     camera.lookAt(targetX, targetY, targetZ);
@@ -419,14 +433,12 @@
     renderer.render(scene, camera);
   }
 
-  // Update the top-left HUD subtitle so the old "Push Phase 2" message is gone!
   document.querySelectorAll('div, p, span').forEach(function (el) {
     if (el.children.length === 0 && el.textContent && el.textContent.indexOf('Phase 1 Shell Ready') >= 0) {
       el.textContent = '3 Cities · 3 Bridges · Hill Physics · 9-Hit Blast';
     }
   });
 
-  showToast('Ridgefront 3D Ready! Walk up to a car & press E to drive.', 3.8);
+  showToast('Ridgefront 3D Ready! Walk to a car & press E to drive.', 3.8);
   requestAnimationFrame(animate);
-  console.log('[Ridgefront 3D] Part 4B main.js loaded — ALL 4 PARTS LIVE!');
 })();
