@@ -6,20 +6,10 @@ Open-world 3D browser game built with Three.js and hosted free on GitHub Pages.
 
 ---
 
-## Latest Update: 2-Part Traffic, Map & Solid Collision Upgrade (COMPLETE ✅)
+## Latest Update: 3-Part Mega Realism, Army Base, Flower Garden & Jungle Upgrade
 
 | Part | Files Updated | Key Features | Status |
 | :--- | :--- | :--- | :--- |
-| **Traffic Upgrade Part 1** | `js/vehicles.js`, `README.md` | Tiny non-blocking smoke puffs, 8 vehicle types (Car, Sedan, Taxi, SUV, Truck, Bus, Bike, Cycle), **20 live AI traffic vehicles obeying red/green traffic lights**, 4 painted parking lots, no crosswalk spawns | Pushed ✅ |
-| **Traffic Upgrade Part 2** | `js/main.js`, `README.md` | Solid player-vs-vehicle collision (no walking inside bikes/cars!), **Top-Left Tactical Map with roads & City Names**, `M` key Big Map, live speedometer & 9-hit integrity bar | Pushed ✅ |
-
----
-
-## Controls
-- **WASD / Arrow Keys:** Move / Drive
-- **Mouse Drag:** Look around (Scroll to zoom)
-- **Shift:** Sprint / Boost
-- **Space:** Jump / Brake / Climb (Plane)
-- **E:** Enter/Exit Vehicle or Talk to NPC
-- **R:** Repair / Respawn Vehicle
-- **M:** Open / Close Big Full-Screen Map
+| **Mega Part 1** | `js/world.js`, `README.md` | 1800×1800 world, zero-hidden-road terrain, fixed crosswalks, **Full Big Army Base Camp** (240m runway, twin arched hangars, HQ, barracks, watchtowers, fuel depot, helipads, gate), **Massive 3D Flower Garden** (6 flower types + gazebo), **Dense East Jungle** (120+ trees) | Pushed ✅ |
+| **Mega Part 2** | `js/cities.js`, `js/village.js`, `README.md` | Varied-height buildings/halls/houses with zero road overlap, realistic architecture & factories | Next up |
+| **Mega Part 3** | `js/vehicles.js`, `js/main.js`, `README.md` | **TRUE OBB Player-vs-Vehicle collision** (never walk inside cars/bikes!), War Tanks & Flyable Planes inside the Army Base, clean non-overlapping Top-Left Map (`ARMY BASE`, `FLOWER GARDEN`, `JUNGLE`), empty bottom circle removed | Next up |
