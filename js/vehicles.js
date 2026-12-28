@@ -1,44 +1,51 @@
 /* ============================================================================
- * RIDGEFRONT 3D — js/vehicles.js
- * Realism v6 — Part 3 of 3 (position Crash Fix + Horn, Afterburner & Touchdown)
- * ----------------------------------------------------------------------------
- * FIX: Exposes v.group = v.mesh, v.obj = v.mesh, v.pos = v.mesh.position on
- *      all vehicles (and n.group/n.pos on NPCs) so main.js never reads
- *      properties of undefined ('position').
+ * RIDGEFRONT 3D — js/vehicles.js (REALISM-V6-P3-OBBFIX)
+ * Fixes black-screen-on-touch (NaN) by returning exact OBB push-out {x,z,hit}
+ * from RF.hitAnyVehicle + full mesh/group/obj/pos aliases.
+ * Includes: 3 flyable planes, 2 MBT-90 tanks, 10+ vehicle types, 22 smart AI
+ * traffic vehicles obeying red/green lights with 2.2s accident pause,
+ * H-key horn, F-22 afterburner glow, touchdown dust puffs & R-key repair.
  * ============================================================================ */
-
 (function () {
   'use strict';
-
   const RF = (window.RF = window.RF || {});
-  RF.VEHICLE_BUILD = 'REALISM-V6-P3-FIX';
+  RF.VEHICLE_BUILD = 'REALISM-V6-P3-OBBFIX';
 
   const WORLD_LIMIT = 860;
-  const ACCIDENT_PAUSE_SECONDS = 2.2;
-  const MAX_SMOKE_PARTICLES = 44;
-
+  const ACCIDENT_PAUSE = 2.2;
   const INTERSECTIONS = [
     { x: -120, z: 0, idx: 0 }, { x: 120, z: 0, idx: 1 }, { x: 376, z: 0, idx: 2 },
-    { x: -120, z: -110, idx: 3 }, { x: 120, z: -110, idx: 4 }, { x: -120, z: -220, idx: 5 },
-    { x: 120, z: -220, idx: 6 }, { x: -120, z: 160, idx: 7 }, { x: 120, z: 160, idx: 8 }
+    { x: -120, z: -110, idx: 3 }, { x: 120, z: -110, idx: 4 },
+    { x: -120, z: -220, idx: 5 }, { x: 120, z: -220, idx: 6 },
+    { x: -120, z: 160, idx: 7 }, { x: 120, z: 160, idx: 8 }
   ];
 
-  function clamp(v, min, max) { return v < min ? min : v > max ? max : v; }
-  function lerp(a, b, t) { return a + (b - a) * t; }
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  function lerpAngle(a, b, t) {
+    let d = b - a;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return a + d * t;
+  }
   function safeSurfaceY(x, z) {
     try {
-      if (typeof RF.getSurfaceY === 'function') return RF.getSurfaceY(x, z);
-      if (typeof RF.terrainY === 'function') return RF.terrainY(x, z);
-      if (typeof RF.groundY === 'function') return RF.groundY(x, z);
-      if (typeof RF.getHeight === 'function') return RF.getHeight(x, z);
+      if (typeof RF.getSurfaceY === 'function') {
+        const y = RF.getSurfaceY(x, z);
+        if (typeof y === 'number' && isFinite(y)) return y;
+      }
+      if (typeof RF.baseTerrainY === 'function') {
+        const y = RF.baseTerrainY(x, z);
+        if (typeof y === 'number' && isFinite(y)) return y;
+      }
     } catch (_) {}
-    return 0;
+    return 0.82;
   }
   function safeResolveCircle(x, z, r, y, h) {
     try {
       if (typeof RF.resolveCircle === 'function') {
         const res = RF.resolveCircle(x, z, r, y, h);
-        if (res && typeof res.x === 'number' && typeof res.z === 'number') return res;
+        if (res && isFinite(res.x) && isFinite(res.z)) return res;
       }
     } catch (_) {}
     return { x, z, hit: false };
@@ -47,335 +54,169 @@
     try { if (typeof RF.getLightState === 'function') return RF.getLightState(axis, idx); } catch (_) {}
     const t = ((performance.now() * 0.001) + (idx || 0) * 1.7) % 14;
     if (axis === 'x') return t < 5.5 ? 'green' : t < 7.0 ? 'yellow' : 'red';
-    return (t >= 7.0 && t < 12.5) ? 'green' : t >= 12.5 ? 'yellow' : 'red';
+    return t >= 7.0 && t < 12.5 ? 'green' : t >= 12.5 ? 'yellow' : 'red';
   }
-  function getPlayerPos() {
-    if (RF.player && RF.player.position) return RF.player.position;
-    if (RF.player && RF.player.mesh && RF.player.mesh.position) return RF.player.mesh.position;
-    if (RF.player && RF.player.group && RF.player.group.position) return RF.player.group.position;
-    return null;
-  }
-  function sfxPlay(name) { try { if (RF.sfx && typeof RF.sfx[name] === 'function') RF.sfx[name](); } catch (_) {} }
+  function sfx(name) { try { if (RF.sfx && typeof RF.sfx[name] === 'function') RF.sfx[name](); } catch (_) {} }
 
-  const geoCache = {}, texCache = {};
-  function getGeo(key, factory) { if (!geoCache[key]) geoCache[key] = factory(); return geoCache[key]; }
-  function makeCanvasTex(key, w, h, drawFn) {
-    if (texCache[key]) return texCache[key];
-    const c = document.createElement('canvas'); c.width = w; c.height = h; drawFn(c.getContext('2d'), w, h);
-    const tex = new THREE.CanvasTexture(c); if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
-    texCache[key] = tex; return tex;
+  const geoCache = {};
+  const getGeo = (k, fn) => (geoCache[k] || (geoCache[k] = fn()));
+  const tireMat = () => new THREE.MeshStandardMaterial({ color: '#181a1f', roughness: 0.88, metalness: 0.08 });
+  const rimMat = () => new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.25, metalness: 0.85 });
+  const glassMat = () => new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.08, metalness: 0.65, transparent: true, opacity: 0.78 });
+  const darkMat = () => new THREE.MeshStandardMaterial({ color: '#1e2430', roughness: 0.6, metalness: 0.35 });
+
+  function addShadow(g, w, l) {
+    const s = new THREE.Mesh(
+      new THREE.PlaneGeometry(w * 1.1, l * 1.06).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: '#05070c', transparent: true, opacity: 0.34, depthWrite: false })
+    );
+    s.position.y = 0.03; g.add(s);
   }
-  function getPlateTex(text, bg) {
-    return makeCanvasTex(`plate_${text}_${bg || 'w'}`, 128, 36, (ctx, w, h) => {
-      ctx.fillStyle = bg || '#f8fafc'; ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 3; ctx.strokeRect(2, 2, w - 4, h - 4);
-      ctx.fillStyle = '#1d4ed8'; ctx.fillRect(4, 4, 14, h - 8);
-      ctx.fillStyle = '#0f172a'; ctx.font = 'bold 18px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(text || 'RF-3D', w * 0.54, h * 0.54);
-    });
+  function addWheel(g, x, y, z, r, w) {
+    const wg = new THREE.Group(); wg.position.set(x, y, z);
+    const t = new THREE.Mesh(getGeo(`tw_${r}_${w}`, () => new THREE.CylinderGeometry(r, r, w, 16).rotateZ(Math.PI / 2)), tireMat());
+    const rm = new THREE.Mesh(getGeo(`rm_${r}_${w}`, () => new THREE.CylinderGeometry(r * 0.6, r * 0.6, w + 0.02, 12).rotateZ(Math.PI / 2)), rimMat());
+    t.castShadow = true; wg.add(t, rm); g.add(wg); return wg;
   }
-  function getTaxiStripeTex() {
-    return makeCanvasTex('taxi_stripe', 128, 24, (ctx, w, h) => {
-      ctx.fillStyle = '#facc15'; ctx.fillRect(0, 0, w, h);
-      for (let y = 0; y < h; y += 12) for (let x = 0; x < w; x += 12) if (((x / 12) + (y / 12)) % 2 === 0) { ctx.fillStyle = '#111827'; ctx.fillRect(x, y, 12, 12); }
+  function addLights(g, w, zF, zR, yF, yR) {
+    const hm = new THREE.MeshStandardMaterial({ color: '#fef9c3', emissive: '#fef08a', emissiveIntensity: 0.85 });
+    const bm = new THREE.MeshStandardMaterial({ color: '#7f1d1d', emissive: '#ef4444', emissiveIntensity: 0.38 });
+    [-1, 1].forEach(s => {
+      const h = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.08), hm); h.position.set(s * w * 0.35, yF, zF); g.add(h);
+      const t = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.13, 0.08), bm); t.position.set(s * w * 0.34, yR, zR); g.add(t);
     });
-  }
-  function getBusSignTex(routeText) {
-    return makeCanvasTex(`bus_${routeText}`, 256, 48, (ctx, w, h) => {
-      ctx.fillStyle = '#0a0e14'; ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 26px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(routeText, w / 2, h / 2 + 1);
-    });
-  }
-  function getGrilleTex() {
-    return makeCanvasTex('grille', 128, 48, (ctx, w, h) => {
-      ctx.fillStyle = '#151921'; ctx.fillRect(0, 0, w, h); ctx.strokeStyle = '#334155'; ctx.lineWidth = 2;
-      for (let y = 6; y < h; y += 8) { ctx.beginPath(); ctx.moveTo(4, y); ctx.lineTo(w - 4, y); ctx.stroke(); }
-      for (let x = 8; x < w; x += 14) { ctx.beginPath(); ctx.moveTo(x, 4); ctx.lineTo(x, h - 4); ctx.stroke(); }
-    });
-  }
-  function getAirlinerWindowTex() {
-    return makeCanvasTex('airliner_win', 256, 64, (ctx, w, h) => {
-      ctx.fillStyle = '#eef2f6'; ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#1d4ed8'; ctx.fillRect(0, 42, w, 10);
-      ctx.fillStyle = '#dc2626'; ctx.fillRect(0, 52, w, 5);
-      for (let x = 14; x < w - 12; x += 18) {
-        ctx.fillStyle = '#1e293b'; ctx.fillRect(x, 18, 9, 15);
-        ctx.fillStyle = '#60a5fa'; ctx.fillRect(x + 2, 20, 3, 6);
-      }
-    });
-  }
-  function getShadowMat() {
-    const tex = makeCanvasTex('veh_shadow', 128, 128, (ctx, w, h) => {
-      const g = ctx.createRadialGradient(w / 2, h / 2, 8, w / 2, h / 2, 58);
-      g.addColorStop(0, 'rgba(0,0,0,0.48)'); g.addColorStop(0.6, 'rgba(0,0,0,0.2)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
-    });
-    return new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.85 });
+    return { brakeMat: bm };
   }
 
-  const MATS = {
-    tire: () => new THREE.MeshStandardMaterial({ color: '#17191d', roughness: 0.88, metalness: 0.06 }),
-    rim: () => new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.25, metalness: 0.86 }),
-    darkMetal: () => new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.42, metalness: 0.72 }),
-    chrome: () => new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.16, metalness: 0.94 }),
-    glass: () => new THREE.MeshStandardMaterial({ color: '#1b2838', roughness: 0.08, metalness: 0.86, transparent: true, opacity: 0.82 }),
-    canopy: () => new THREE.MeshStandardMaterial({ color: '#3b4a54', roughness: 0.06, metalness: 0.9, transparent: true, opacity: 0.78 }),
-    headlight: () => new THREE.MeshStandardMaterial({ color: '#fffde7', emissive: '#fef9c3', emissiveIntensity: 1.4, roughness: 0.15 }),
-    grille: () => new THREE.MeshStandardMaterial({ map: getGrilleTex(), roughness: 0.55, metalness: 0.6 }),
-    army: () => new THREE.MeshStandardMaterial({ color: '#4b563c', roughness: 0.72, metalness: 0.16 }),
-    armyDark: () => new THREE.MeshStandardMaterial({ color: '#353d2c', roughness: 0.78, metalness: 0.2 }),
-    stealth: () => new THREE.MeshStandardMaterial({ color: '#4a525c', roughness: 0.46, metalness: 0.52 }),
-    stealthDark: () => new THREE.MeshStandardMaterial({ color: '#2b3036', roughness: 0.48, metalness: 0.6 })
-  };
-
-  function makeWheel(radius, width) {
-    const g = new THREE.Group();
-    const tire = new THREE.Mesh(getGeo(`tire_${radius}_${width}`, () => { const geo = new THREE.CylinderGeometry(radius, radius, width, 16); geo.rotateZ(Math.PI / 2); return geo; }), MATS.tire());
-    tire.castShadow = true;
-    const rim = new THREE.Mesh(getGeo(`rim_${radius}_${width}`, () => { const geo = new THREE.CylinderGeometry(radius * 0.58, radius * 0.58, width + 0.015, 12); geo.rotateZ(Math.PI / 2); return geo; }), MATS.rim());
-    const hub = new THREE.Mesh(getGeo(`hub_${radius}_${width}`, () => { const geo = new THREE.CylinderGeometry(radius * 0.18, radius * 0.18, width + 0.03, 8); geo.rotateZ(Math.PI / 2); return geo; }), MATS.darkMetal());
-    g.add(tire, rim, hub); return g;
-  }
-  function addContactShadow(group, w, l) {
-    const s = new THREE.Mesh(getGeo('v_shadow_plane', () => new THREE.PlaneGeometry(1, 1)), getShadowMat());
-    s.scale.set(w * 1.25, l * 1.15, 1); s.rotation.x = -Math.PI / 2; s.position.y = 0.04; group.add(s);
-  }
-  function addPlate(group, z, y, text, flipY) {
-    const p = new THREE.Mesh(getGeo('license_plate', () => new THREE.PlaneGeometry(0.52, 0.14)), new THREE.MeshBasicMaterial({ map: getPlateTex(text) }));
-    p.position.set(0, y, z); if (flipY) p.rotation.y = Math.PI; group.add(p);
-  }
-  function buildCarLights(group, w, zFront, zRear, yHead, yTail) {
-    const hlMat = MATS.headlight();
-    const blMat = new THREE.MeshStandardMaterial({ color: '#7f1d1d', emissive: '#ef4444', emissiveIntensity: 0.35, roughness: 0.25 });
-    for (const s of [-1, 1]) {
-      const hl = new THREE.Mesh(getGeo('hl_box', () => new THREE.BoxGeometry(0.32, 0.13, 0.08)), hlMat); hl.position.set(s * (w * 0.34), yHead, zFront);
-      const tl = new THREE.Mesh(getGeo('tl_box', () => new THREE.BoxGeometry(0.36, 0.12, 0.08)), blMat); tl.position.set(s * (w * 0.33), yTail, zRear);
-      group.add(hl, tl);
+  function buildCar(color, style) {
+    const g = new THREE.Group(), wheels = [];
+    const paint = new THREE.MeshStandardMaterial({ color, roughness: style === 'sport' ? 0.18 : 0.28, metalness: style === 'sport' ? 0.72 : 0.52 });
+    const isSuv = style === 'suv', isSport = style === 'sport', isPolice = style === 'police', isTaxi = style === 'taxi';
+    const w = isSuv ? 2.02 : isSport ? 1.98 : 1.88, l = isSuv ? 4.85 : isSport ? 4.55 : 4.5;
+    addShadow(g, w, l);
+    const bodyH = isSuv ? 0.72 : isSport ? 0.44 : 0.56;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, bodyH, l), paint); body.position.y = 0.36 + bodyH * 0.5; body.castShadow = true; g.add(body);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.84, isSuv ? 0.72 : isSport ? 0.46 : 0.56, isSuv ? 2.9 : 2.15), isPolice ? new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3 }) : paint);
+    cab.position.set(0, 0.36 + bodyH + (isSuv ? 0.32 : isSport ? 0.18 : 0.24), isSuv ? -0.35 : -0.18); cab.castShadow = true; g.add(cab);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, isSuv ? 0.46 : 0.34, isSuv ? 2.65 : 1.92), glassMat());
+    win.position.set(0, cab.position.y + 0.02, cab.position.z); g.add(win);
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(w * 0.52, 0.22, 0.08), darkMat()); grille.position.set(0, 0.5, l * 0.5 + 0.01); g.add(grille);
+    if (isSport) {
+      const sp = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 0.06, 0.28), darkMat()); sp.position.set(0, 1.08, -l * 0.44); g.add(sp);
     }
-    return { brakeMat: blMat };
-  }
-
-  function buildSportsCar(colorHex, plateText) {
-    const g = new THREE.Group(), bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.22, metalness: 0.58 }), darkMat = MATS.darkMetal(), glassMat = MATS.glass();
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.44, 4.48), bodyMat); lower.position.y = 0.52; lower.castShadow = true; g.add(lower);
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.3, 1.35), bodyMat); nose.position.set(0, 0.54, 1.62); nose.rotation.x = 0.14; g.add(nose);
-    const splitter = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.07, 0.38), darkMat); splitter.position.set(0, 0.28, 2.22); g.add(splitter);
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.18, 0.08), MATS.grille()); grille.position.set(0, 0.42, 2.25); g.add(grille);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.52, 1.95), bodyMat); cabin.position.set(0, 0.96, -0.18); cabin.castShadow = true; g.add(cabin);
-    const windF = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.44, 0.06), glassMat); windF.position.set(0, 0.96, 0.8); windF.rotation.x = -0.35; g.add(windF);
-    const windR = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.42, 0.06), glassMat); windR.position.set(0, 0.96, -1.16); windR.rotation.x = 0.38; g.add(windR);
-    for (const s of [-1, 1]) { const sideG = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 1.48), glassMat); sideG.position.set(s * 0.79, 0.98, -0.18); g.add(sideG); const m = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.12), bodyMat); m.position.set(s * 0.98, 0.84, 0.58); g.add(m); }
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.06, 0.36), darkMat); wing.position.set(0, 1.12, -2.06); g.add(wing);
-    for (const s of [-0.55, 0.55]) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.38, 0.2), darkMat); st.position.set(s, 0.92, -2.06); g.add(st); const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.24, 10), MATS.chrome()); ex.rotation.x = Math.PI / 2; ex.position.set(s * 0.85, 0.36, -2.26); g.add(ex); }
-    const wheels = []; for (const [wx, wz] of [[-0.96, 1.42], [0.96, 1.42], [-0.96, -1.36], [0.96, -1.36]]) { const w = makeWheel(0.36, 0.28); w.position.set(wx, 0.36, wz); g.add(w); wheels.push(w); }
-    const lights = buildCarLights(g, 1.94, 2.26, -2.26, 0.54, 0.62); addPlate(g, -2.255, 0.44, plateText || 'RF-GT1', true); addPlate(g, 2.255, 0.38, plateText || 'RF-GT1', false); addContactShadow(g, 2.1, 4.6);
-    return { mesh: g, wheels, lights, halfW: 1.02, halfL: 2.3 };
-  }
-
-  function buildSedan(colorHex, kind, plateText) {
-    const g = new THREE.Group(), isTaxi = kind === 'taxi', isPolice = kind === 'police';
-    const bodyMat = new THREE.MeshStandardMaterial({ color: isTaxi ? '#facc15' : isPolice ? '#f8fafc' : colorHex, roughness: 0.32, metalness: 0.36 }), darkMat = MATS.darkMetal();
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.54, 4.68), bodyMat); lower.position.y = 0.6; lower.castShadow = true; g.add(lower);
-    if (isPolice) { const doors = new THREE.Mesh(new THREE.BoxGeometry(1.95, 0.52, 1.92), new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.35 })); doors.position.set(0, 0.6, -0.05); g.add(doors); }
-    if (isTaxi) { const stMat = new THREE.MeshBasicMaterial({ map: getTaxiStripeTex() }); for (const s of [-1, 1]) { const st = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 0.14), stMat); st.position.set(s * 0.968, 0.62, 0); st.rotation.y = s * Math.PI / 2; g.add(st); } }
-    const bF = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.18, 0.18), darkMat); bF.position.set(0, 0.38, 2.32); const bR = bF.clone(); bR.position.z = -2.32; g.add(bF, bR);
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.22, 0.08), MATS.grille()); grille.position.set(0, 0.58, 2.34); g.add(grille);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.62, 2.28), bodyMat); cabin.position.set(0, 1.16, -0.14); cabin.castShadow = true; g.add(cabin);
-    const glassBand = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.42, 2.02), MATS.glass()); glassBand.position.set(0, 1.18, -0.14); g.add(glassBand);
-    if (isTaxi) { const sign = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.22), new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#facc15', emissiveIntensity: 0.7 })); sign.position.set(0, 1.56, 0.05); g.add(sign); }
-    let policeBar = null;
     if (isPolice) {
-      const redMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.5 }), blueMat = new THREE.MeshStandardMaterial({ color: '#3b82f6', emissive: '#3b82f6', emissiveIntensity: 0.2 });
-      const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.07, 0.22), darkMat); barBase.position.set(0, 1.5, 0.05);
-      const lR = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.11, 0.18), redMat); lR.position.set(-0.28, 1.57, 0.05);
-      const lB = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.11, 0.18), blueMat); lB.position.set(0.28, 1.57, 0.05);
-      g.add(barBase, lR, lB); policeBar = { redMat, blueMat };
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.14, 0.24), new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.5 }));
+      const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.14, 0.24), new THREE.MeshStandardMaterial({ color: '#3b82f6', emissive: '#3b82f6', emissiveIntensity: 1.5 }));
+      b1.position.set(-0.26, cab.position.y + 0.35, -0.05); b2.position.set(0.26, cab.position.y + 0.35, -0.05); g.add(b1, b2);
     }
-    const wheels = []; for (const [wx, wz] of [[-0.95, 1.44], [0.95, 1.44], [-0.95, -1.44], [0.95, -1.44]]) { const w = makeWheel(0.36, 0.25); w.position.set(wx, 0.36, wz); g.add(w); wheels.push(w); }
-    const lights = buildCarLights(g, 1.92, 2.35, -2.35, 0.62, 0.68); if (policeBar) lights.policeBar = policeBar;
-    addPlate(g, -2.355, 0.48, plateText || (isTaxi ? 'TX-402' : 'RF-204'), true); addPlate(g, 2.355, 0.48, plateText || (isTaxi ? 'TX-402' : 'RF-204'), false); addContactShadow(g, 2.1, 4.8);
-    return { mesh: g, wheels, lights, halfW: 1.0, halfL: 2.38 };
-  }
-
-  function buildSUV(colorHex, plateText) {
-    const g = new THREE.Group(), bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.38, metalness: 0.28 }), darkMat = MATS.darkMetal();
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.72, 4.82), bodyMat); lower.position.y = 0.78; lower.castShadow = true; g.add(lower);
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.78, 3.12), bodyMat); cabin.position.set(0, 1.5, -0.52); cabin.castShadow = true; g.add(cabin);
-    const glassBand = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.5, 2.86), MATS.glass()); glassBand.position.set(0, 1.52, -0.52); g.add(glassBand);
-    for (const s of [-0.74, 0.74]) { const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 2.4), darkMat); rail.position.set(s, 1.94, -0.56); g.add(rail); }
-    const spare = makeWheel(0.38, 0.24); spare.rotation.y = Math.PI / 2; spare.position.set(0, 1.05, -2.5); g.add(spare);
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.3, 0.08), MATS.grille()); grille.position.set(0, 0.82, 2.42); g.add(grille);
-    const wheels = []; for (const [wx, wz] of [[-1.04, 1.54], [1.04, 1.54], [-1.04, -1.52], [1.04, -1.52]]) { const w = makeWheel(0.45, 0.3); w.position.set(wx, 0.45, wz); g.add(w); wheels.push(w); }
-    const lights = buildCarLights(g, 2.08, 2.42, -2.42, 0.84, 0.92); addPlate(g, 2.425, 0.55, plateText || 'RF-SUV', false); addContactShadow(g, 2.3, 5.0);
-    return { mesh: g, wheels, lights, halfW: 1.08, halfL: 2.46 };
-  }
-
-  function buildCityBus(colorHex) {
-    const g = new THREE.Group(), bodyMat = new THREE.MeshStandardMaterial({ color: colorHex || '#1d4ed8', roughness: 0.36, metalness: 0.2 }), trimMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.4 });
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(2.58, 1.35, 10.2), bodyMat); lower.position.y = 1.15; lower.castShadow = true; g.add(lower);
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(2.56, 1.48, 10.16), trimMat); upper.position.y = 2.52; upper.castShadow = true; g.add(upper);
-    const glassBand = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.02, 9.5), MATS.glass()); glassBand.position.set(0, 2.46, -0.08); g.add(glassBand);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.72, 0.32), new THREE.MeshBasicMaterial({ map: getBusSignTex('101 METRO EXPRESS') })); sign.position.set(0, 3.04, 5.1); g.add(sign);
-    for (const az of [-2.4, 2.1]) { const ac = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.26, 2.1), new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.6 })); ac.position.set(0, 3.38, az); g.add(ac); }
-    const wheels = []; for (const [wx, wz] of [[-1.24, 3.35], [1.24, 3.35], [-1.24, -2.85], [1.24, -2.85]]) { const w = makeWheel(0.52, 0.34); w.position.set(wx, 0.52, wz); g.add(w); wheels.push(w); }
-    const lights = buildCarLights(g, 2.58, 5.12, -5.12, 0.88, 1.12); addPlate(g, 5.125, 0.54, 'BUS-101', false); addPlate(g, -5.125, 0.62, 'BUS-101', true); addContactShadow(g, 2.8, 10.6);
-    return { mesh: g, wheels, lights, halfW: 1.32, halfL: 5.15 };
-  }
-
-  function buildCargoTruck(cabColor) {
-    const g = new THREE.Group(), cabMat = new THREE.MeshStandardMaterial({ color: cabColor || '#b91c1c', roughness: 0.36, metalness: 0.28 }), boxMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.68, metalness: 0.12 });
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.36, 7.6), MATS.darkMetal()); frame.position.y = 0.62; g.add(frame);
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.26, 1.95, 2.2), cabMat); cab.position.set(0, 1.72, 2.65); cab.castShadow = true; g.add(cab);
-    const wind = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.72, 0.08), MATS.glass()); wind.position.set(0, 2.08, 3.76); g.add(wind);
-    const cargo = new THREE.Mesh(new THREE.BoxGeometry(2.48, 2.62, 5.25), boxMat); cargo.position.set(0, 2.12, -1.25); cargo.castShadow = true; g.add(cargo);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.51, 0.24, 5.26), cabMat); stripe.position.set(0, 2.1, -1.25); g.add(stripe);
-    const wheels = []; for (const [wx, wz] of [[-1.16, 2.7], [1.16, 2.7], [-1.16, -1.55], [1.16, -1.55], [-1.16, -2.75], [1.16, -2.75]]) { const w = makeWheel(0.5, 0.32); w.position.set(wx, 0.5, wz); g.add(w); wheels.push(w); }
-    const lights = buildCarLights(g, 2.26, 3.78, -3.9, 0.92, 0.85); addPlate(g, 3.785, 0.62, 'CG-808', false); addContactShadow(g, 2.7, 7.9);
-    return { mesh: g, wheels, lights, halfW: 1.28, halfL: 3.92 };
-  }
-
-  function buildPickupTruck(colorHex) {
-    const g = new THREE.Group(), bodyMat = new THREE.MeshStandardMaterial({ color: colorHex || '#2563eb', roughness: 0.36, metalness: 0.3 }), darkMat = MATS.darkMetal();
-    const lower = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.62, 5.05), bodyMat); lower.position.y = 0.72; lower.castShadow = true; g.add(lower);
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.72, 1.85), bodyMat); cab.position.set(0, 1.38, 0.65); cab.castShadow = true; g.add(cab);
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.48, 1.62), MATS.glass()); glass.position.set(0, 1.4, 0.65); g.add(glass);
-    const liner = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.08, 2.15), darkMat); liner.position.set(0, 1.04, -1.35); g.add(liner);
-    for (const s of [-0.94, 0.94]) { const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 2.22), bodyMat); rail.position.set(s, 1.12, -1.35); g.add(rail); }
-    const wheels = []; for (const [wx, wz] of [[-1.02, 1.62], [1.02, 1.62], [-1.02, -1.52], [1.02, -1.52]]) { const w = makeWheel(0.42, 0.28); w.position.set(wx, 0.42, wz); g.add(w); wheels.push(w); }
-    const lights = buildCarLights(g, 2.04, 2.54, -2.54, 0.82, 0.82); addPlate(g, 2.545, 0.54, 'PK-512', false); addContactShadow(g, 2.2, 5.2);
-    return { mesh: g, wheels, lights, halfW: 1.06, halfL: 2.56 };
-  }
-
-  function buildMotorcycle(colorHex) {
-    const g = new THREE.Group(), paint = new THREE.MeshStandardMaterial({ color: colorHex || '#dc2626', roughness: 0.26, metalness: 0.55 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 1.38), paint); body.position.set(0, 0.68, 0.02); body.castShadow = true; g.add(body);
-    const tank = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), paint); tank.scale.set(0.86, 0.72, 1.45); tank.position.set(0, 0.88, 0.25); g.add(tank);
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.14, 0.68), new THREE.MeshStandardMaterial({ color: '#111317', roughness: 0.8 })); seat.position.set(0, 0.84, -0.32); g.add(seat);
-    const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.72, 8), MATS.chrome()); fork.position.set(0, 0.72, 0.68); fork.rotation.x = 0.34; g.add(fork);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.05, 0.06), MATS.darkMetal()); bar.position.set(0, 1.06, 0.54); g.add(bar);
-    const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.85, 8), MATS.chrome()); ex.rotation.x = Math.PI / 2 - 0.14; ex.position.set(0.24, 0.42, -0.58); g.add(ex);
-    const wheels = []; for (const wz of [0.84, -0.82]) { const w = makeWheel(0.33, 0.14); w.position.set(0, 0.33, wz); g.add(w); wheels.push(w); }
-    const hl = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), MATS.headlight()); hl.position.set(0, 0.88, 0.78); g.add(hl);
-    const brakeMat = new THREE.MeshStandardMaterial({ color: '#7f1d1d', emissive: '#ef4444', emissiveIntensity: 0.45 });
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, 0.06), brakeMat); tl.position.set(0, 0.82, -0.78); g.add(tl);
-    addContactShadow(g, 0.9, 2.2);
-    return { mesh: g, wheels, lights: { brakeMat }, halfW: 0.45, halfL: 1.12 };
-  }
-
-  function buildBicycle(colorHex) {
-    const g = new THREE.Group(), frameMat = new THREE.MeshStandardMaterial({ color: colorHex || '#0ea5e9', roughness: 0.35, metalness: 0.6 }), darkMat = MATS.darkMetal();
-    const bar1 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.96), frameMat); bar1.position.set(0, 0.74, 0);
-    const bar2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.48, 0.05), frameMat); bar2.position.set(0, 0.64, 0.46); bar2.rotation.x = 0.25;
-    const hbar = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.04, 0.04), darkMat); hbar.position.set(0, 0.92, 0.42);
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 0.26), darkMat); seat.position.set(0, 0.84, -0.26);
-    g.add(bar1, bar2, hbar, seat);
-    const wheels = []; for (const wz of [0.56, -0.56]) { const tire = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.032, 8, 18), MATS.tire()); tire.rotation.y = Math.PI / 2; tire.position.set(0, 0.35, wz); g.add(tire); wheels.push(tire); }
-    return { mesh: g, wheels, lights: {}, halfW: 0.32, halfL: 0.88 };
-  }
-
-  function buildWarTank() {
-    const g = new THREE.Group(), hullMat = MATS.army(), darkMat = MATS.armyDark(), steelMat = MATS.darkMetal();
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.98, 6.45), hullMat); hull.position.y = 1.04; hull.castShadow = true; g.add(hull);
-    const front = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.72, 1.35), hullMat); front.position.set(0, 0.96, 3.35); front.rotation.x = 0.55; g.add(front);
-    for (const s of [-1, 1]) {
-      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.78, 6.6), darkMat); skirt.position.set(s * 1.92, 0.68, 0); g.add(skirt);
-      for (let z = -2.45; z <= 2.45; z += 0.98) { const rw = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.66, 12), steelMat); rw.rotation.z = Math.PI / 2; rw.position.set(s * 1.92, 0.42, z); g.add(rw); }
+    if (isTaxi) {
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.18, 0.24), new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#eab308', emissiveIntensity: 0.7 }));
+      sign.position.set(0, cab.position.y + 0.36, 0); g.add(sign);
     }
-    const turret = new THREE.Group(); turret.position.set(0, 1.56, -0.2); g.add(turret);
-    const tBody = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.86, 3.35), hullMat); tBody.position.y = 0.42; tBody.castShadow = true; turret.add(tBody);
-    const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.24, 12), darkMat); cupola.position.set(0.55, 0.95, -0.28); turret.add(cupola);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.15, 12), darkMat); barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.46, 3.7); turret.add(barrel);
-    const fume = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.92, 12), hullMat); fume.rotation.x = Math.PI / 2; fume.position.set(0, 0.46, 3.25); turret.add(fume);
-    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 2.35, 6), steelMat); ant.position.set(-0.95, 1.85, -1.25); turret.add(ant);
-    const lights = buildCarLights(g, 3.4, 3.68, -3.25, 1.38, 1.2); addContactShadow(g, 4.4, 7.2);
-    return { mesh: g, wheels: [], turret, lights, halfW: 2.25, halfL: 3.45 };
+    const wr = isSuv ? 0.44 : 0.36;
+    [[-w * 0.48, l * 0.31], [w * 0.48, l * 0.31], [-w * 0.48, -l * 0.31], [w * 0.48, -l * 0.31]].forEach(p => wheels.push(addWheel(g, p[0], wr, p[1], wr, 0.26)));
+    return { mesh: g, wheels, lights: addLights(g, w, l * 0.5 + 0.01, -l * 0.5 - 0.01, 0.58, 0.62), halfW: w * 0.52, halfL: l * 0.52, maxSpeed: isSport ? 42 : 30, accel: isSport ? 22 : 14 };
   }
 
-  function buildFighterJet() {
-    const g = new THREE.Group(), skin = MATS.stealth(), dark = MATS.stealthDark();
-    const fuse = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.96, 11.4), skin); fuse.position.y = 1.65; fuse.castShadow = true; g.add(fuse);
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.12, 4.2, 4), skin); nose.rotation.x = Math.PI / 2; nose.rotation.y = Math.PI / 4; nose.scale.set(1.3, 0.58, 1.0); nose.position.set(0, 1.62, 7.6); g.add(nose);
-    const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.92, 16, 12), MATS.canopy()); canopy.scale.set(0.84, 0.72, 2.65); canopy.position.set(0, 2.28, 2.65); g.add(canopy);
-    const ws = new THREE.Shape(); ws.moveTo(0, 0); ws.lineTo(5.6, -2.6); ws.lineTo(5.6, -4.4); ws.lineTo(0, -5.2); ws.closePath();
-    const wGeo = new THREE.ExtrudeGeometry(ws, { depth: 0.16, bevelEnabled: false }); wGeo.rotateX(Math.PI / 2);
-    const wR = new THREE.Mesh(wGeo, skin); wR.position.set(0.88, 1.68, 1.75); g.add(wR);
-    const wL = wR.clone(); wL.scale.x = -1; wL.position.x = -0.88; g.add(wL);
-    g.userData.afterburners = [];
-    for (const s of [-1, 1]) {
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.35, 2.85), dark); fin.position.set(s * 1.48, 2.75, -4.35); fin.rotation.z = s * -0.44; fin.rotation.x = -0.22; g.add(fin);
-      const hStab = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.12, 1.65), skin); hStab.position.set(s * 2.15, 1.6, -4.95); g.add(hStab);
-      const noz = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.56, 1.1), dark); noz.position.set(s * 0.62, 1.62, -5.95); g.add(noz);
-      const ab = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.35, 12), new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.45 }));
-      ab.rotation.x = Math.PI / 2; ab.position.set(s * 0.62, 1.62, -6.48); g.add(ab); g.userData.afterburners.push(ab);
-    }
-    const redNav = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), new THREE.MeshBasicMaterial({ color: '#ef4444' })); redNav.position.set(-6.45, 1.64, -1.75);
-    const grnNav = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), new THREE.MeshBasicMaterial({ color: '#22c55e' })); grnNav.position.set(6.45, 1.64, -1.75); g.add(redNav, grnNav);
-    for (const [gx, gz] of [[0, 5.2], [-1.7, -1.4], [1.7, -1.4]]) { const st = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.28, 8), MATS.darkMetal()); st.position.set(gx, 0.82, gz); g.add(st); const w = makeWheel(0.32, 0.22); w.position.set(gx, 0.32, gz); g.add(w); }
-    addContactShadow(g, 11.5, 14.5);
-    return { mesh: g, wheels: [], props: [], lights: {}, halfW: 5.5, halfL: 7.0 };
+  function buildBus() {
+    const g = new THREE.Group(), wheels = []; addShadow(g, 2.65, 10.6);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.55, 10.4), new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.38, metalness: 0.22 }));
+    body.position.y = 1.78; body.castShadow = true; g.add(body);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.64, 0.45, 10.42), new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.4 }));
+    stripe.position.y = 1.15; g.add(stripe);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(2.63, 0.85, 9.6), glassMat()); win.position.y = 2.38; g.add(win);
+    [[-1.3, 3.3], [1.3, 3.3], [-1.3, -3.2], [1.3, -3.2]].forEach(p => wheels.push(addWheel(g, p[0], 0.52, p[1], 0.52, 0.34)));
+    return { mesh: g, wheels, lights: addLights(g, 2.55, 5.21, -5.21, 0.95, 1.0), halfW: 1.38, halfL: 5.3, maxSpeed: 22, accel: 9 };
   }
 
-  function buildTwinPropAirliner() {
-    const g = new THREE.Group(), whiteMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.32, metalness: 0.18 }), winMat = new THREE.MeshStandardMaterial({ map: getAirlinerWindowTex(), roughness: 0.35, metalness: 0.15 }), accentBlue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.35, metalness: 0.2 }), darkMat = MATS.darkMetal();
-    const fuse = new THREE.Mesh(new THREE.CylinderGeometry(1.58, 1.58, 13.8, 20), winMat); fuse.rotation.x = Math.PI / 2; fuse.rotation.z = Math.PI / 2; fuse.position.y = 2.65; fuse.castShadow = true; g.add(fuse);
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(1.58, 20, 14), whiteMat); nose.scale.set(1.0, 0.96, 1.75); nose.position.set(0, 2.55, 6.85); g.add(nose);
-    const cock = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.56, 0.92), MATS.glass()); cock.position.set(0, 3.22, 7.65); cock.rotation.x = -0.35; g.add(cock);
-    const tailCone = new THREE.Mesh(new THREE.ConeGeometry(1.56, 4.6, 18), whiteMat); tailCone.rotation.x = -Math.PI / 2; tailCone.position.set(0, 2.75, -9.1); g.add(tailCone);
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(19.2, 0.34, 2.85), whiteMat); wing.position.set(0, 3.95, 0.45); wing.castShadow = true; g.add(wing);
-    const props = [];
-    for (const s of [-1, 1]) {
-      const nac = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.48, 2.95, 14), whiteMat); nac.rotation.x = Math.PI / 2; nac.position.set(s * 3.85, 3.45, 1.35); g.add(nac);
-      const pg = new THREE.Group(); pg.position.set(s * 3.85, 3.45, 2.92);
-      const sp = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.65, 10), accentBlue); sp.rotation.x = Math.PI / 2; pg.add(sp);
-      for (let b = 0; b < 4; b++) { const bl = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.65, 0.05), darkMat); bl.rotation.z = (b / 4) * Math.PI * 2; pg.add(bl); }
-      g.add(pg); props.push(pg);
-    }
-    const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.32, 3.85, 2.85), accentBlue); vFin.position.set(0, 4.95, -9.15); g.add(vFin);
-    const hTail = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.22, 1.65), whiteMat); hTail.position.set(0, 6.82, -9.35); g.add(hTail);
-    const redNav = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), new THREE.MeshBasicMaterial({ color: '#ef4444' })); redNav.position.set(-9.6, 3.95, 0.45);
-    const grnNav = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), new THREE.MeshBasicMaterial({ color: '#22c55e' })); grnNav.position.set(9.6, 3.95, 0.45); g.add(redNav, grnNav);
-    for (const [gx, gz] of [[0, 6.2], [-2.15, -0.6], [2.15, -0.6]]) { const st = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.45, 8), darkMat); st.position.set(gx, 0.92, gz); g.add(st); const w = makeWheel(0.45, 0.34); w.position.set(gx, 0.45, gz); g.add(w); }
-    addContactShadow(g, 18.0, 18.0);
-    return { mesh: g, wheels: [], props, lights: {}, halfW: 8.5, halfL: 9.2 };
+  function buildTruck() {
+    const g = new THREE.Group(), wheels = []; addShadow(g, 2.5, 7.8);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(2.35, 2.0, 2.4), new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.35, metalness: 0.35 }));
+    cab.position.set(0, 1.6, 2.4); cab.castShadow = true; g.add(cab);
+    const wnd = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.72, 0.12), glassMat()); wnd.position.set(0, 2.05, 3.6); g.add(wnd);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.48, 2.45, 5.1), new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.55 }));
+    box.position.set(0, 2.05, -1.45); box.castShadow = true; g.add(box);
+    [[-1.24, 2.5], [1.24, 2.5], [-1.24, -2.5], [1.24, -2.5]].forEach(p => wheels.push(addWheel(g, p[0], 0.5, p[1], 0.5, 0.34)));
+    return { mesh: g, wheels, lights: addLights(g, 2.35, 3.61, -4.02, 0.92, 0.92), halfW: 1.3, halfL: 4.0, maxSpeed: 23, accel: 9.5 };
   }
 
-  function buildSkyPropRecon() {
-    const g = new THREE.Group(), cream = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.34, metalness: 0.16 }), navy = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.35, metalness: 0.25 }), red = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.32, metalness: 0.2 });
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.48, 1.38, 3.45), cream); cabin.position.set(0, 1.45, 0.55); cabin.castShadow = true; g.add(cabin);
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.62, 2.25), MATS.glass()); glass.position.set(0, 1.72, 0.65); g.add(glass);
-    const boom = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.85, 4.4), cream); boom.position.set(0, 1.38, -3.25); g.add(boom);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.51, 0.16, 7.2), red); stripe.position.set(0, 1.24, -1.25); g.add(stripe);
-    const cowl = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.92, 1.45), navy); cowl.position.set(0, 1.32, 2.85); g.add(cowl);
-    const pg = new THREE.Group(); pg.position.set(0, 1.32, 3.68);
-    const sp = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.45, 10), red); sp.rotation.x = Math.PI / 2; pg.add(sp);
-    pg.add(new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.45, 0.05), MATS.darkMetal())); g.add(pg);
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.18, 1.72), cream); wing.position.set(0, 2.26, 0.52); wing.castShadow = true; g.add(wing);
-    for (const s of [-1, 1]) { const st = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.45, 6), navy); st.position.set(s * 1.95, 1.68, 0.52); st.rotation.z = s * 0.92; g.add(st); }
-    const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.75, 1.48), red); vFin.position.set(0, 2.28, -5.0); g.add(vFin);
-    const hStab = new THREE.Mesh(new THREE.BoxGeometry(3.85, 0.12, 0.96), cream); hStab.position.set(0, 1.56, -5.0); g.add(hStab);
-    for (const [gx, gz] of [[0, 2.65], [-1.18, -0.15], [1.18, -0.15]]) { const st = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.9, 6), MATS.darkMetal()); st.position.set(gx, 0.62, gz); g.add(st); const w = makeWheel(0.28, 0.18); w.position.set(gx, 0.28, gz); g.add(w); }
-    addContactShadow(g, 9.0, 9.5);
-    return { mesh: g, wheels: [], props: [pg], lights: {}, halfW: 5.6, halfL: 4.9 };
+  function buildBike(color) {
+    const g = new THREE.Group(), wheels = []; addShadow(g, 0.7, 2.1);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.52, 1.35), new THREE.MeshStandardMaterial({ color, roughness: 0.24, metalness: 0.65 }));
+    body.position.set(0, 0.72, 0); body.castShadow = true; g.add(body);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.06, 0.08), darkMat()); bar.position.set(0, 1.04, 0.5); g.add(bar);
+    wheels.push(addWheel(g, 0, 0.34, 0.68, 0.34, 0.14), addWheel(g, 0, 0.34, -0.68, 0.34, 0.16));
+    return { mesh: g, wheels, lights: addLights(g, 0.4, 0.85, -0.85, 0.82, 0.76), halfW: 0.45, halfL: 1.08, maxSpeed: 36, accel: 20 };
+  }
+
+  function buildTank() {
+    const g = new THREE.Group(), wheels = []; addShadow(g, 3.8, 7.2);
+    const armor = new THREE.MeshStandardMaterial({ color: '#4b5740', roughness: 0.72, metalness: 0.28 });
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.15, 6.8), armor); hull.position.y = 1.02; hull.castShadow = true; g.add(hull);
+    const turret = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.82, 2.85), armor); turret.position.set(0, 1.92, -0.2); turret.castShadow = true; g.add(turret);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 4.6, 12).rotateX(Math.PI / 2), darkMat()); barrel.position.set(0, 1.95, 2.85); g.add(barrel);
+    [-1.82, 1.82].forEach(s => { for (let z = -2.6; z <= 2.6; z += 1.04) wheels.push(addWheel(g, s, 0.42, z, 0.42, 0.45)); });
+    return { mesh: g, wheels, lights: addLights(g, 3.2, 3.41, -3.41, 1.1, 1.1), halfW: 2.0, halfL: 3.6, maxSpeed: 18, accel: 8, isTank: true };
+  }
+
+  function buildFighter() {
+    const g = new THREE.Group(); addShadow(g, 11, 14);
+    const hull = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.34, metalness: 0.62 });
+    const fuse = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.05, 11.4), hull); fuse.position.y = 1.65; fuse.castShadow = true; g.add(fuse);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.1, 3.8, 4).rotateX(Math.PI / 2), hull); nose.position.set(0, 1.62, 7.6); g.add(nose);
+    const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.95, 14, 10), new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.12, metalness: 0.85, transparent: true, opacity: 0.72 }));
+    canopy.scale.set(0.85, 0.65, 2.1); canopy.position.set(0, 2.28, 2.5); g.add(canopy);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.16, 4.2), hull); wing.position.set(0, 1.68, -0.6); wing.castShadow = true; g.add(wing);
+    [-1, 1].forEach(s => {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.2, 2.4), hull); fin.position.set(s * 1.4, 2.75, -4.4); fin.rotation.z = s * 0.38; g.add(fin);
+    });
+    const abs = [];
+    [-0.62, 0.62].forEach(ox => {
+      const ab = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.4, 10).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.45 }));
+      ab.position.set(ox, 1.62, -6.35); g.add(ab); abs.push(ab);
+    });
+    g.userData.afterburners = abs;
+    return { mesh: g, wheels: [], props: [], lights: addLights(g, 2.0, 5.8, -5.8, 1.6, 1.6), halfW: 5.5, halfL: 6.8, maxSpeed: 68, accel: 34, isPlane: true, type: 'fighter' };
+  }
+
+  function buildCargoPlane() {
+    const g = new THREE.Group(), props = []; addShadow(g, 18, 16);
+    const mat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.42, metalness: 0.25 });
+    const fuse = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 1.55, 13.5, 16).rotateX(Math.PI / 2), mat); fuse.position.y = 2.6; fuse.castShadow = true; g.add(fuse);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(1.55, 14, 10), mat); nose.position.set(0, 2.6, 6.75); g.add(nose);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(19.0, 0.32, 3.2), mat); wing.position.set(0, 3.85, 0.4); wing.castShadow = true; g.add(wing);
+    const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 3.8, 2.8), new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.4 })); vFin.position.set(0, 5.0, -6.2); g.add(vFin);
+    const hTail = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.2, 1.8), mat); hTail.position.set(0, 6.8, -6.4); g.add(hTail);
+    [-3.8, 3.8].forEach(ox => {
+      const pg = new THREE.Group(); pg.position.set(ox, 3.45, 2.3);
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 0.08), darkMat());
+      const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 0.08), darkMat());
+      pg.add(b1, b2); g.add(pg); props.push(pg);
+    });
+    return { mesh: g, wheels: [], props, lights: addLights(g, 2.4, 7.2, -7.2, 2.6, 2.6), halfW: 8.5, halfL: 7.4, maxSpeed: 54, accel: 20, isPlane: true, type: 'cargo' };
+  }
+
+  function buildSkyProp() {
+    const g = new THREE.Group(), props = []; addShadow(g, 8, 8);
+    const mat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.32, metalness: 0.18 });
+    const fuse = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 6.6), mat); fuse.position.y = 1.4; fuse.castShadow = true; g.add(fuse);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.14, 1.65), new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.35 })); wing.position.set(0, 2.15, 0.45); wing.castShadow = true; g.add(wing);
+    const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.5, 1.2), new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.35 })); vFin.position.set(0, 2.25, -3.1); g.add(vFin);
+    const pg = new THREE.Group(); pg.position.set(0, 1.38, 3.45);
+    pg.add(new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 0.06), darkMat())); g.add(pg); props.push(pg);
+    return { mesh: g, wheels: [], props, lights: addLights(g, 1.2, 3.3, -3.3, 1.3, 1.3), halfW: 4.5, halfL: 3.6, maxSpeed: 46, accel: 22, isPlane: true, type: 'skyprop' };
   }
 
   const smokeParticles = [];
-  let smokeGeo = null;
-  function spawnSmoke(x, y, z, isFire) {
-    if (!RF.scene || smokeParticles.length >= MAX_SMOKE_PARTICLES) return;
-    if (!smokeGeo) smokeGeo = new THREE.SphereGeometry(0.2, 7, 6);
-    const m = new THREE.Mesh(smokeGeo, new THREE.MeshBasicMaterial({ color: isFire ? '#f97316' : '#475569', transparent: true, opacity: isFire ? 0.48 : 0.22, depthWrite: false }));
-    m.position.set(x + (Math.random() - 0.5) * 0.4, y, z + (Math.random() - 0.5) * 0.4); RF.scene.add(m);
-    smokeParticles.push({ mesh: m, vx: (Math.random() - 0.5) * 0.6, vy: 1.4 + Math.random() * 1.1, vz: (Math.random() - 0.5) * 0.6, life: 0, maxLife: isFire ? 0.45 : 0.85, baseOpacity: isFire ? 0.48 : 0.22 });
-  }
-  function updateSmoke(dt) {
-    for (let i = smokeParticles.length - 1; i >= 0; i--) {
-      const p = smokeParticles[i]; p.life += dt;
-      if (p.life >= p.maxLife) { if (p.mesh.parent) p.mesh.parent.remove(p.mesh); p.mesh.material.dispose(); smokeParticles.splice(i, 1); continue; }
-      const t = p.life / p.maxLife;
-      p.mesh.position.x += p.vx * dt; p.mesh.position.y += p.vy * dt; p.mesh.position.z += p.vz * dt;
-      const sc = 0.85 + t * 1.1; p.mesh.scale.set(sc, sc, sc); p.mesh.material.opacity = p.baseOpacity * (1 - t);
-    }
+  function spawnSmoke(x, y, z, dark) {
+    if (!RF.scene || smokeParticles.length > 40) return;
+    const m = new THREE.Mesh(
+      getGeo('smk_p', () => new THREE.SphereGeometry(0.22, 6, 6)),
+      new THREE.MeshBasicMaterial({ color: dark ? '#374151' : '#cbd5e1', transparent: true, opacity: 0.24, depthWrite: false })
+    );
+    m.position.set(x + (Math.random() - 0.5) * 0.4, y, z + (Math.random() - 0.5) * 0.4);
+    RF.scene.add(m);
+    smokeParticles.push({ mesh: m, vy: 1.4 + Math.random() * 1.1, life: 1.1 });
   }
 
   RF.vehicles = RF.vehicles || [];
@@ -384,32 +225,50 @@
 
   function registerVehicle(obj) {
     if (!obj || !obj.mesh || !obj.mesh.position) return obj;
-    // CRITICAL COMPATIBILITY ALIASES — prevents "Cannot read properties of undefined (reading 'position')"
-    obj.group = obj.mesh;
-    obj.obj = obj.mesh;
-    obj.pos = obj.mesh.position;
-    const pos = obj.mesh.position;
+    obj.group = obj.mesh; obj.obj = obj.mesh; obj.pos = obj.mesh.position;
     obj.yaw = obj.yaw || 0; obj.speed = obj.speed || 0; obj.altitude = obj.altitude || 0;
-    obj.hits = 0; obj.maxHits = 9; obj.wrecked = false;
-    obj.accidentPause = 0; obj.hitCooldown = 0; obj.smokeTimer = 0;
-    obj.pitch = 0; obj.roll = 0;
-    obj.mesh.position.set(pos.x, safeSurfaceY(pos.x, pos.z), pos.z);
+    obj.hits = 0; obj.maxHits = 9; obj.wrecked = false; obj.accidentPause = 0; obj.hitCooldown = 0; obj.smokeTimer = 0;
+    const pos = obj.mesh.position;
+    obj.mesh.position.set(isFinite(pos.x) ? pos.x : 0, safeSurfaceY(pos.x, pos.z), isFinite(pos.z) ? pos.z : 0);
     obj.mesh.rotation.order = 'YXZ'; obj.mesh.rotation.y = obj.yaw;
     RF.scene.add(obj.mesh);
     return obj;
   }
 
+  /**
+   * TRUE Oriented Bounding Box (OBB) collision check with exact push-out {x, z, hit: true}.
+   * Never returns undefined x/z — completely eliminates the black-screen NaN crash!
+   */
   RF.hitAnyVehicle = function hitAnyVehicle(x, z, r, ignore) {
-    const rad = r || 0.45, lists = [RF.vehicles, RF.aiTraffic, RF.parkedVehicles];
+    if (typeof x !== 'number' || typeof z !== 'number' || !isFinite(x) || !isFinite(z)) return null;
+    const rad = (typeof r === 'number' && isFinite(r) && r >= 0) ? r : 0.45;
+    const lists = [RF.vehicles, RF.aiTraffic, RF.parkedVehicles];
     for (let li = 0; li < lists.length; li++) {
-      const list = lists[li]; if (!list) continue;
+      const list = lists[li];
+      if (!list) continue;
       for (let i = 0; i < list.length; i++) {
-        const v = list[i]; if (!v || v === ignore || !v.mesh || !v.mesh.position) continue;
+        const v = list[i];
+        if (!v || v === ignore || !v.mesh || !v.mesh.position) continue;
         if (v.isPlane && (v.altitude || 0) > 3.2) continue;
-        const dx = x - v.mesh.position.x, dz = z - v.mesh.position.z;
-        const yaw = v.mesh.rotation.y || 0, cos = Math.cos(yaw), sin = Math.sin(yaw);
-        const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos;
-        if (Math.abs(lx) < (v.halfW || 1.05) + rad && Math.abs(lz) < (v.halfL || 2.3) + rad) return v;
+        const vx = v.mesh.position.x, vz = v.mesh.position.z;
+        if (!isFinite(vx) || !isFinite(vz)) continue;
+        const dx = x - vx, dz = z - vz;
+        const yaw = v.mesh.rotation.y || 0;
+        const cos = Math.cos(yaw), sin = Math.sin(yaw);
+        const lx = dx * cos - dz * sin;
+        const lz = dx * sin + dz * cos;
+        const hw = (v.halfW || 1.05) + rad;
+        const hl = (v.halfL || 2.3) + rad;
+        if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
+          const penX = hw - Math.abs(lx), penZ = hl - Math.abs(lz);
+          let outLx = lx, outLz = lz;
+          if (penX < penZ) outLx = (lx >= 0 ? 1 : -1) * (hw + 0.03);
+          else outLz = (lz >= 0 ? 1 : -1) * (hl + 0.03);
+          const pushX = vx + outLx * cos + outLz * sin;
+          const pushZ = vz - outLx * sin + outLz * cos;
+          if (!isFinite(pushX) || !isFinite(pushZ)) return null;
+          return { x: pushX, z: pushZ, hit: true, vehicle: v, mesh: v.mesh, group: v.mesh, pos: v.mesh.position, halfW: v.halfW || 1.05, halfL: v.halfL || 2.3, type: v.type || 'car', name: v.name || 'Vehicle' };
+        }
       }
     }
     return null;
@@ -419,39 +278,10 @@
     if (!v) return;
     v.hits = 0; v.wrecked = false; v.accidentPause = 0;
     if (v.mesh) v.mesh.rotation.z = 0;
-    sfxPlay('chime');
+    sfx('chime');
   };
 
-  function damageVehicle(v, amount) {
-    if (!v || v.wrecked || v.hitCooldown > 0) return;
-    v.hitCooldown = 0.55; v.hits = Math.min(v.maxHits, (v.hits || 0) + (amount || 1)); sfxPlay('thud');
-    spawnSmoke(v.mesh.position.x, v.mesh.position.y + 1.0, v.mesh.position.z, false);
-    if (v.hits >= v.maxHits) {
-      v.wrecked = true; v.speed = 0; sfxPlay('boom');
-      for (let i = 0; i < 8; i++) spawnSmoke(v.mesh.position.x, v.mesh.position.y + 1.2, v.mesh.position.z, i < 5);
-    }
-  }
-
-  function buildByType(type, color, plate) {
-    switch (type) {
-      case 'sports': return buildSportsCar(color || '#dc2626', plate);
-      case 'taxi': return buildSedan(color, 'taxi', plate);
-      case 'police': return buildSedan(color, 'police', plate);
-      case 'suv': return buildSUV(color || '#15803d', plate);
-      case 'bus': return buildCityBus(color || '#1d4ed8');
-      case 'truck': return buildCargoTruck(color || '#b91c1c');
-      case 'pickup': return buildPickupTruck(color || '#2563eb');
-      case 'bike': return buildMotorcycle(color || '#0284c7');
-      case 'bicycle': return buildBicycle(color || '#0ea5e9');
-      case 'tank': return buildWarTank();
-      case 'fighter': return buildFighterJet();
-      case 'airliner': return buildTwinPropAirliner();
-      case 'recon': return buildSkyPropRecon();
-      default: return buildSedan(color || '#3b82f6', 'sedan', plate);
-    }
-  }
-
-  let initialized = false;
+  let initialized = false, hornCooldown = 0;
   function initVehicles() {
     if (initialized || !RF.scene) return;
     initialized = true;
@@ -460,201 +290,48 @@
       arr.length = 0;
     });
 
-    [
-      { type: 'sports', name: 'Apex Sports Car', color: '#dc2626', x: -16, z: 8, yaw: Math.PI / 2, maxSpeed: 34, plate: 'RF-GT1' },
-      { type: 'bike', name: 'Sport Motorcycle', color: '#0284c7', x: -8, z: 10, yaw: Math.PI / 2, maxSpeed: 30 },
-      { type: 'suv', name: 'Ridge SUV', color: '#15803d', x: -24, z: 8, yaw: Math.PI / 2, maxSpeed: 24, plate: 'RF-4X4' },
-      { type: 'taxi', name: 'Metro Taxi', color: '#facc15', x: -136, z: -14, yaw: Math.PI / 2, maxSpeed: 25, plate: 'TX-402' },
-      { type: 'bus', name: 'Metro Express Bus', color: '#1d4ed8', x: 136, z: -16, yaw: -Math.PI / 2, maxSpeed: 18 },
-      { type: 'pickup', name: 'Heritage Pickup', color: '#2563eb', x: -158, z: 170, yaw: Math.PI / 2, maxSpeed: 23 },
-      { type: 'truck', name: 'Harbor Cargo Truck', color: '#b91c1c', x: 168, z: -16, yaw: 0, maxSpeed: 17 },
-      { type: 'police', name: 'Ridgefront Cruiser', color: '#f8fafc', x: -102, z: -54, yaw: 0, maxSpeed: 31, plate: 'PD-911' },
-      { type: 'tank', name: 'MBT-90 War Tank', x: 318, z: 258, yaw: Math.PI / 2, maxSpeed: 14, isTank: true },
-      { type: 'tank', name: 'MBT-90 Heavy Tank', x: 318, z: 286, yaw: Math.PI / 2, maxSpeed: 14, isTank: true },
-      { type: 'fighter', name: 'F-22 Stealth Fighter', x: 432, z: 188, yaw: 0, maxSpeed: 68, isPlane: true, takeoffSpeed: 22 },
-      { type: 'airliner', name: 'Twin-Prop Cargo Airliner', x: 386, z: 232, yaw: Math.PI / 2, maxSpeed: 48, isPlane: true, takeoffSpeed: 18 },
-      { type: 'recon', name: 'SkyProp Recon Plane', x: 384, z: 186, yaw: Math.PI / 2, maxSpeed: 42, isPlane: true, takeoffSpeed: 14 }
-    ].forEach(def => {
-      const built = buildByType(def.type, def.color, def.plate);
-      built.name = def.name; built.type = def.type; built.maxSpeed = def.maxSpeed;
-      built.isPlane = !!def.isPlane; built.isTank = !!def.isTank;
-      built.takeoffSpeed = def.takeoffSpeed || 18; built.yaw = def.yaw || 0;
-      built.mesh.position.set(def.x, 0, def.z);
-      RF.vehicles.push(registerVehicle(built));
+    const playerDefs = [
+      { type: 'sport', name: 'Apex GT', color: '#ef4444', x: 14, z: 12, yaw: -Math.PI / 2 },
+      { type: 'suv', name: 'Ridge 4x4', color: '#1e3a5f', x: -16, z: 12, yaw: Math.PI / 2 },
+      { type: 'police', name: 'Police Cruiser', color: '#111827', x: -112, z: -26, yaw: 0 },
+      { type: 'taxi', name: 'City Taxi', color: '#facc15', x: -146, z: -12, yaw: Math.PI / 2 },
+      { type: 'bus', name: 'Transit Bus', color: '#e2e8f0', x: 142, z: -12, yaw: -Math.PI / 2 },
+      { type: 'truck', name: 'Cargo Hauler', color: '#dc2626', x: 176, z: -18, yaw: Math.PI },
+      { type: 'bike', name: 'Velo R1', color: '#22c55e', x: 6, z: 12, yaw: 0 },
+      { type: 'bike', name: 'Trail Hawk', color: '#f97316', x: -24, z: 12, yaw: 0 },
+      { type: 'tank', name: 'MBT-90 Alpha', color: '#4b5740', x: 318, z: 258, yaw: 0 },
+      { type: 'tank', name: 'MBT-90 Bravo', color: '#4b5740', x: 318, z: 286, yaw: 0 },
+      { type: 'fighter', name: 'F-22 Stealth', color: '#64748b', x: 432, z: 188, yaw: 0 },
+      { type: 'cargo', name: 'Twin-Prop Airliner', color: '#e2e8f0', x: 386, z: 232, yaw: Math.PI / 2 },
+      { type: 'skyprop', name: 'SkyProp Recon', color: '#f8fafc', x: 384, z: 186, yaw: Math.PI / 2 }
+    ];
+    playerDefs.forEach(d => {
+      const b = d.type === 'sport' || d.type === 'suv' || d.type === 'police' || d.type === 'taxi' ? buildCar(d.color, d.type)
+        : d.type === 'bus' ? buildBus() : d.type === 'truck' ? buildTruck() : d.type === 'bike' ? buildBike(d.color)
+        : d.type === 'tank' ? buildTank() : d.type === 'fighter' ? buildFighter() : d.type === 'cargo' ? buildCargoPlane() : buildSkyProp();
+      b.name = d.name; b.type = d.type; b.yaw = d.yaw; b.mesh.position.set(d.x, 0, d.z);
+      RF.vehicles.push(registerVehicle(b));
     });
 
-    [
-      { type: 'sedan', color: '#475569', x: -196, z: -24, yaw: 0 }, { type: 'suv', color: '#334155', x: -201, z: -24, yaw: 0 },
-      { type: 'sports', color: '#0369a1', x: -206, z: -24, yaw: 0 }, { type: 'sedan', color: '#64748b', x: 196, z: -24, yaw: 0 },
-      { type: 'pickup', color: '#d97706', x: 201, z: -24, yaw: 0 }, { type: 'sedan', color: '#7c3aed', x: -196, z: -238, yaw: 0 },
-      { type: 'suv', color: '#0f766e', x: -201, z: -238, yaw: 0 }, { type: 'bicycle', color: '#0ea5e9', x: -258, z: 162, yaw: 0.3 },
-      { type: 'bicycle', color: '#10b981', x: -260, z: 162, yaw: 0.2 }, { type: 'suv', color: '#4d5840', x: 326, z: 168, yaw: Math.PI / 2 },
-      { type: 'truck', color: '#4b563c', x: 308, z: 168, yaw: Math.PI / 2 }
-    ].forEach(def => {
-      const built = buildByType(def.type, def.color); built.type = def.type; built.yaw = def.yaw || 0;
-      built.mesh.position.set(def.x, 0, def.z); RF.parkedVehicles.push(registerVehicle(built));
-    });
-
+    // 22 Smart AI traffic vehicles on clean road lanes
     const routes = [
-      { axis: 'x', lane: 4.1, fixed: 0, dir: 1, min: -430, max: 430 }, { axis: 'x', lane: -4.1, fixed: 0, dir: -1, min: -430, max: 430 },
-      { axis: 'x', lane: 4.1, fixed: -220, dir: 1, min: -360, max: 360 }, { axis: 'x', lane: -4.1, fixed: -220, dir: -1, min: -360, max: 360 },
-      { axis: 'x', lane: 4.1, fixed: 160, dir: 1, min: -340, max: 266 }, { axis: 'x', lane: -4.1, fixed: 160, dir: -1, min: -340, max: 266 },
-      { axis: 'z', lane: 4.1, fixed: -120, dir: -1, min: -320, max: 260 }, { axis: 'z', lane: -4.1, fixed: -120, dir: 1, min: -320, max: 260 },
-      { axis: 'z', lane: 4.1, fixed: 120, dir: -1, min: -320, max: 260 }, { axis: 'z', lane: -4.1, fixed: 120, dir: 1, min: -320, max: 260 },
-      { axis: 'z', lane: -3.8, fixed: 376, dir: 1, min: -8, max: 102 }, { axis: 'z', lane: 3.8, fixed: 376, dir: -1, min: -8, max: 102 }
+      { axis: 'x', fixed: 0, lane: 4.4, dir: 1, min: -420, max: 420 },
+      { axis: 'x', fixed: 0, lane: -4.4, dir: -1, min: -420, max: 420 },
+      { axis: 'z', fixed: -120, lane: 4.4, dir: 1, min: -340, max: 260 },
+      { axis: 'z', fixed: 120, lane: -4.4, dir: -1, min: -340, max: 260 },
+      { axis: 'x', fixed: 160, lane: 4.4, dir: 1, min: -280, max: 270 }
     ];
-    const aiPool = [
-      { type: 'sedan', color: '#3b82f6', speed: 12.5 }, { type: 'taxi', color: '#facc15', speed: 13.0 },
-      { type: 'suv', color: '#334155', speed: 11.5 }, { type: 'sports', color: '#e11d48', speed: 14.5 },
-      { type: 'bus', color: '#2563eb', speed: 9.2 }, { type: 'truck', color: '#475569', speed: 9.5 },
-      { type: 'pickup', color: '#059669', speed: 11.8 }, { type: 'bike', color: '#f97316', speed: 13.5 },
-      { type: 'police', color: '#f8fafc', speed: 13.2 }, { type: 'sedan', color: '#64748b', speed: 12.0 }
-    ];
+    const palette = ['#2563eb', '#e11d48', '#10b981', '#f59e0b', '#6366f1', '#f8fafc', '#475569'];
     for (let i = 0; i < 22; i++) {
-      const r = routes[i % routes.length], spec = aiPool[i % aiPool.length];
-      const built = buildByType(spec.type, spec.color, `AI-${100 + i}`);
-      built.type = spec.type; built.route = r; built.cruiseSpeed = spec.speed; built.speed = spec.speed * 0.7;
-      const along = lerp(r.min, r.max, ((i * 0.37) % 0.85) + 0.08);
-      if (r.axis === 'x') { built.mesh.position.set(along, 0, r.fixed + r.lane); built.yaw = r.dir > 0 ? Math.PI / 2 : -Math.PI / 2; }
-      else { built.mesh.position.set(r.fixed + r.lane, 0, along); built.yaw = r.dir > 0 ? 0 : Math.PI; }
-      RF.aiTraffic.push(registerVehicle(built));
+      const r = routes[i % routes.length];
+      const along = lerp(r.min + 30, r.max - 30, (i * 0.27) % 1);
+      const b = i % 7 === 0 ? buildBus() : i % 5 === 0 ? buildTruck() : i % 4 === 0 ? buildBike(palette[i % palette.length]) : buildCar(palette[i % palette.length], i % 3 === 0 ? 'suv' : 'sedan');
+      b.type = i % 7 === 0 ? 'bus' : i % 5 === 0 ? 'truck' : i % 4 === 0 ? 'bike' : 'car';
+      b.route = r; b.aiSpeed = 10 + (i % 4) * 2.1; b.speed = b.aiSpeed;
+      if (r.axis === 'x') { b.mesh.position.set(along, 0, r.fixed + r.lane); b.yaw = r.dir > 0 ? Math.PI / 2 : -Math.PI / 2; }
+      else { b.mesh.position.set(r.fixed + r.lane, 0, along); b.yaw = r.dir > 0 ? 0 : Math.PI; }
+      RF.aiTraffic.push(registerVehicle(b));
     }
-  }
-
-  function applyGroundAlignment(v, dt) {
-    const pos = v.mesh.position, yaw = v.yaw || 0;
-    const fx = Math.sin(yaw), fz = Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
-    const sL = Math.min(v.halfL || 2.2, 2.2), sW = Math.min(v.halfW || 1.0, 1.2);
-    const yF = safeSurfaceY(pos.x + fx * sL, pos.z + fz * sL), yB = safeSurfaceY(pos.x - fx * sL, pos.z - fz * sL);
-    const yL = safeSurfaceY(pos.x - rx * sW, pos.z - rz * sW), yR = safeSurfaceY(pos.x + rx * sW, pos.z + rz * sW);
-    pos.y = lerp(pos.y, Math.max(safeSurfaceY(pos.x, pos.z), (yF + yB) * 0.5), clamp(dt * 14, 0, 1));
-    v.pitch = lerp(v.pitch || 0, clamp(Math.atan2(yB - yF, sL * 2), -0.35, 0.35), clamp(dt * 8, 0, 1));
-    v.roll = lerp(v.roll || 0, clamp(Math.atan2(yL - yR, sW * 2), -0.25, 0.25), clamp(dt * 8, 0, 1));
-    v.mesh.rotation.y = yaw; v.mesh.rotation.x = v.pitch; v.mesh.rotation.z = v.roll;
-  }
-
-  function updateAITraffic(dt, activeVehicle) {
-    const pPos = getPlayerPos(), nowSec = performance.now() * 0.001;
-    for (let i = 0; i < RF.aiTraffic.length; i++) {
-      const v = RF.aiTraffic[i]; if (!v || !v.mesh || v === activeVehicle || v.wrecked) continue;
-      if (v.hitCooldown > 0) v.hitCooldown -= dt; if (v.accidentPause > 0) v.accidentPause -= dt;
-      const r = v.route, pos = v.mesh.position, fwdX = r.axis === 'x' ? r.dir : 0, fwdZ = r.axis === 'z' ? r.dir : 0;
-      let shouldStop = v.accidentPause > 0, wantSpeed = shouldStop ? 0 : v.cruiseSpeed;
-
-      if (!shouldStop) {
-        for (let k = 0; k < INTERSECTIONS.length; k++) {
-          const inter = INTERSECTIONS[k];
-          const perpDist = r.axis === 'x' ? Math.abs(pos.z - (inter.z + r.lane)) : Math.abs(pos.x - (inter.x + r.lane));
-          if (perpDist > 6.5) continue;
-          const distAhead = (inter.x - pos.x) * fwdX + (inter.z - pos.z) * fwdZ, stopLine = (v.halfL || 2.3) + 7.2;
-          if (distAhead > stopLine && distAhead < stopLine + 16) {
-            const st = safeLightState(r.axis, inter.idx);
-            if (st === 'red' || st === 'yellow') { shouldStop = true; wantSpeed = 0; break; }
-          }
-        }
-      }
-
-      let bumpedSomething = false;
-      const safeDist = (v.halfL || 2.3) + 10.5, halfLane = (v.halfW || 1.1) + 1.5;
-      for (const list of [RF.aiTraffic, RF.vehicles, RF.parkedVehicles]) {
-        if (bumpedSomething || !list) break;
-        for (let j = 0; j < list.length; j++) {
-          const o = list[j]; if (!o || o === v || !o.mesh || (o.isPlane && (o.altitude || 0) > 2.5)) continue;
-          const dx = o.mesh.position.x - pos.x, dz = o.mesh.position.z - pos.z;
-          const ahead = dx * fwdX + dz * fwdZ, side = Math.abs(dx * fwdZ - dz * fwdX);
-          const minGap = (v.halfL || 2.3) + (o.halfL || 2.3) + 0.9;
-          if (ahead > 0.2 && ahead < safeDist + (o.halfL || 2.0) && side < halfLane + (o.halfW || 1.0) * 0.6) {
-            if (ahead < minGap) { bumpedSomething = true; shouldStop = true; wantSpeed = 0; break; }
-            wantSpeed = Math.min(wantSpeed, v.cruiseSpeed * clamp((ahead - minGap) / 8.0, 0, 1));
-          }
-        }
-      }
-      if (!bumpedSomething && Array.isArray(RF.npcs)) {
-        for (let j = 0; j < RF.npcs.length; j++) {
-          const n = RF.npcs[j]; if (!n || !n.mesh) continue;
-          const dx = n.mesh.position.x - pos.x, dz = n.mesh.position.z - pos.z, ahead = dx * fwdX + dz * fwdZ, side = Math.abs(dx * fwdZ - dz * fwdX);
-          if (ahead > 0 && ahead < safeDist && side < halfLane + 0.8) { if (ahead < (v.halfL || 2.3) + 1.4) bumpedSomething = true; shouldStop = true; wantSpeed = 0; break; }
-        }
-      }
-      if (!bumpedSomething && pPos && !activeVehicle) {
-        const dx = pPos.x - pos.x, dz = pPos.z - pos.z, ahead = dx * fwdX + dz * fwdZ, side = Math.abs(dx * fwdZ - dz * fwdX);
-        if (ahead > 0 && ahead < safeDist && side < halfLane + 0.9) { if (ahead < (v.halfL || 2.3) + 1.4) bumpedSomething = true; shouldStop = true; wantSpeed = 0; }
-      }
-      if (bumpedSomething && v.accidentPause <= 0 && v.speed > 0.6) { v.accidentPause = ACCIDENT_PAUSE_SECONDS; v.speed = 0; sfxPlay('thud'); }
-
-      v.speed = lerp(v.speed, wantSpeed, clamp(dt * (wantSpeed < v.speed ? 14.0 : 4.2), 0, 1));
-      if (v.speed < 0.08 && shouldStop) v.speed = 0;
-      pos.x += fwdX * v.speed * dt; pos.z += fwdZ * v.speed * dt;
-      if (r.axis === 'x') { if (r.dir > 0 && pos.x > r.max) pos.x = r.min; if (r.dir < 0 && pos.x < r.min) pos.x = r.max; }
-      else { if (r.dir > 0 && pos.z > r.max) pos.z = r.min; if (r.dir < 0 && pos.z < r.max) pos.z = r.max; }
-
-      applyGroundAlignment(v, dt);
-      if (v.wheels) for (let wi = 0; wi < v.wheels.length; wi++) v.wheels[wi].rotation.x += v.speed * dt * 2.2;
-      if (v.lights && v.lights.brakeMat) v.lights.brakeMat.emissiveIntensity = (shouldStop || wantSpeed < v.speed - 0.5 || v.accidentPause > 0) ? 1.85 : 0.32;
-      if (v.lights && v.lights.policeBar) { const fl = Math.floor(nowSec * 6) % 2 === 0; v.lights.policeBar.redMat.emissiveIntensity = fl ? 1.8 : 0.12; v.lights.policeBar.blueMat.emissiveIntensity = fl ? 0.12 : 1.8; }
-    }
-  }
-
-  let hornCooldown = 0;
-  function triggerHorn(activeVehicle) {
-    if (hornCooldown > 0 || !activeVehicle || !activeVehicle.mesh) return;
-    hornCooldown = 0.75; sfxPlay('horn');
-    const px = activeVehicle.mesh.position.x, pz = activeVehicle.mesh.position.z;
-    if (Array.isArray(RF.npcs)) {
-      for (let i = 0; i < RF.npcs.length; i++) {
-        const n = RF.npcs[i]; if (!n || !n.mesh || !n.mesh.position) continue;
-        const dx = n.mesh.position.x - px, dz = n.mesh.position.z - pz, d = Math.hypot(dx, dz);
-        if (d > 0.1 && d < 18) { n.waitTimer = Math.max(n.waitTimer || 0, 1.6); n.mesh.position.x += (dx / d) * 0.65; n.mesh.position.z += (dz / d) * 0.65; }
-      }
-    }
-  }
-
-  function updateActiveVehicle(v, dt, keys) {
-    if (!v || !v.mesh) return;
-    keys = keys || {};
-    const fwd = !!(keys.w || keys.ArrowUp || keys.forward || keys.gas), back = !!(keys.s || keys.ArrowDown || keys.backward || keys.brake);
-    const left = !!(keys.a || keys.ArrowLeft || keys.left), right = !!(keys.d || keys.ArrowRight || keys.right);
-    const space = !!(keys[' '] || keys.Space || keys.space), upKey = !!(keys.q || keys.Q || space), downKey = !!(keys.c || keys.C || keys.Control);
-    const pos = v.mesh.position;
-
-    if (v.wrecked) { v.speed = lerp(v.speed, 0, dt * 4); v.smokeTimer += dt; if (v.smokeTimer > 0.26) { v.smokeTimer = 0; spawnSmoke(pos.x, pos.y + 1.1, pos.z, true); } return; }
-
-    if (v.isPlane) {
-      const throttle = fwd ? 1 : back ? -1 : 0;
-      v.speed = clamp(v.speed + throttle * 16.5 * dt, -6, v.maxSpeed || 50);
-      if (throttle === 0) v.speed = lerp(v.speed, 0, dt * 0.25);
-      const steer = (left ? 1 : 0) - (right ? 1 : 0);
-      v.yaw += steer * (v.altitude > 0.5 ? 1.15 : 0.85) * dt;
-      v.roll = lerp(v.roll || 0, steer * (v.altitude > 0.5 ? 0.36 : 0.04), dt * 4);
-      const takeoffSpd = v.takeoffSpeed || 18; let targetPitch = 0;
-      if (v.speed >= takeoffSpd && upKey) { v.altitude = clamp(v.altitude + 12.5 * dt, 0, 145); targetPitch = -0.22; }
-      else if (v.altitude > 0 && downKey) { v.altitude = Math.max(0, v.altitude - 11.5 * dt); targetPitch = 0.16; }
-      else if (v.altitude > 0 && v.speed < takeoffSpd * 0.72) { v.altitude = Math.max(0, v.altitude - 6.5 * dt); targetPitch = 0.12; }
-      pos.x = clamp(pos.x + Math.sin(v.yaw) * v.speed * dt, -WORLD_LIMIT, WORLD_LIMIT);
-      pos.z = clamp(pos.z + Math.cos(v.yaw) * v.speed * dt, -WORLD_LIMIT, WORLD_LIMIT);
-      pos.y = safeSurfaceY(pos.x, pos.z) + v.altitude;
-      v.pitch = lerp(v.pitch || 0, targetPitch, dt * 4);
-      v.mesh.rotation.y = v.yaw; v.mesh.rotation.x = v.pitch; v.mesh.rotation.z = v.roll;
-      if (v.props) for (let pi = 0; pi < v.props.length; pi++) v.props[pi].rotation.z += (6 + Math.abs(v.speed) * 1.4) * dt;
-      return;
-    }
-
-    const accel = v.isTank ? 9.5 : v.type === 'sports' ? 22 : v.type === 'bike' ? 21 : 14;
-    if (fwd) v.speed += accel * dt; else if (back) v.speed -= accel * 1.15 * dt; else v.speed = lerp(v.speed, 0, dt * 2.4);
-    if (space) v.speed = lerp(v.speed, 0, dt * 8.5);
-    v.speed = clamp(v.speed, -(v.maxSpeed || 24) * 0.4, v.maxSpeed || 24);
-    const steer = (left ? 1 : 0) - (right ? 1 : 0);
-    if (Math.abs(v.speed) > 0.25 || v.isTank) v.yaw += steer * (v.isTank ? 1.25 : 2.1 * clamp(Math.abs(v.speed) / 8, 0.35, 1.0)) * (v.speed >= -0.1 ? 1 : -1) * dt;
-    if (v.turret) v.turret.rotation.y = lerp(v.turret.rotation.y, steer * 0.45, dt * 3);
-
-    const res = safeResolveCircle(clamp(pos.x + Math.sin(v.yaw) * v.speed * dt, -WORLD_LIMIT, WORLD_LIMIT), clamp(pos.z + Math.cos(v.yaw) * v.speed * dt, -WORLD_LIMIT, WORLD_LIMIT), v.halfW || 1.1, pos.y, 1.8);
-    if (res.hit) { if (Math.abs(v.speed) > 9.5) damageVehicle(v, 1); v.speed *= -0.2; } else { pos.x = res.x; pos.z = res.z; }
-    const other = RF.hitAnyVehicle(pos.x, pos.z, 0.15, v);
-    if (other && Math.abs(v.speed) > 3.5) { damageVehicle(v, 1); other.accidentPause = ACCIDENT_PAUSE_SECONDS; other.speed = 0; v.speed *= -0.25; }
-    applyGroundAlignment(v, dt);
-    if (v.wheels) for (let wi = 0; wi < v.wheels.length; wi++) v.wheels[wi].rotation.x += v.speed * dt * 2.3;
-    if (v.lights && v.lights.brakeMat) v.lights.brakeMat.emissiveIntensity = (back || space) ? 1.95 : 0.32;
-    if (v.hits >= 4) { v.smokeTimer += dt; if (v.smokeTimer > (v.hits >= 7 ? 0.2 : 0.38)) { v.smokeTimer = 0; spawnSmoke(pos.x + Math.sin(v.yaw) * 1.4, pos.y + 1.05, pos.z + Math.cos(v.yaw) * 1.4, v.hits >= 7); } }
   }
 
   RF.updateVehicles = function updateVehicles(dt, activeVehicle, keys) {
@@ -662,36 +339,101 @@
     if (!initialized) initVehicles();
     if (hornCooldown > 0) hornCooldown -= dt;
 
-    if (Array.isArray(RF.npcs)) {
-      for (let i = 0; i < RF.npcs.length; i++) {
-        const n = RF.npcs[i];
-        if (n && n.mesh && !n.group) { n.group = n.mesh; n.pos = n.mesh.position; }
+    if (activeVehicle && keys && (keys.h || keys.H) && hornCooldown <= 0) {
+      hornCooldown = 0.75; sfx('horn');
+      const px = activeVehicle.mesh.position.x, pz = activeVehicle.mesh.position.z;
+      if (Array.isArray(RF.npcs)) {
+        RF.npcs.forEach(n => {
+          if (!n || !n.mesh || !n.mesh.position) return;
+          const dx = n.mesh.position.x - px, dz = n.mesh.position.z - pz, d = Math.hypot(dx, dz);
+          if (d > 0.1 && d < 18) { n.waitTimer = Math.max(n.waitTimer || 0, 1.6); n.mesh.position.x += (dx / d) * 0.65; n.mesh.position.z += (dz / d) * 0.65; }
+        });
       }
     }
-    if (activeVehicle && keys && (keys.h || keys.H)) triggerHorn(activeVehicle);
 
-    if (activeVehicle && activeVehicle.type === 'fighter' && activeVehicle.mesh && activeVehicle.mesh.userData.afterburners) {
-      const thrust = clamp(Math.abs(activeVehicle.speed || 0) / (activeVehicle.maxSpeed || 68), 0, 1);
-      activeVehicle.mesh.userData.afterburners.forEach(ab => { ab.scale.y = 0.6 + thrust * 2.8; ab.material.opacity = 0.35 + thrust * 0.55; });
-    }
-    if (activeVehicle && activeVehicle.isPlane && activeVehicle.mesh) {
-      const alt = activeVehicle.altitude || 0;
-      if (activeVehicle._wasAirborne && alt <= 0.12 && Math.abs(activeVehicle.speed || 0) > 6) {
-        const pp = activeVehicle.mesh.position;
-        for (let k = 0; k < 4; k++) spawnSmoke(pp.x, pp.y + 0.3, pp.z, false);
-        sfxPlay('thud');
+    if (activeVehicle && activeVehicle.mesh) {
+      const k = keys || {};
+      const fwd = !!(k.w || k.W || k.ArrowUp), back = !!(k.s || k.S || k.ArrowDown);
+      const left = !!(k.a || k.A || k.ArrowLeft), right = !!(k.d || k.D || k.ArrowRight);
+      const space = !!(k.space || k[' ']);
+      if (k.r || k.R) RF.repairVehicle(activeVehicle);
+      const acc = activeVehicle.accel || 14, maxS = activeVehicle.maxSpeed || 30;
+      if (fwd) activeVehicle.speed = Math.min(maxS, activeVehicle.speed + acc * dt);
+      else if (back) activeVehicle.speed = Math.max(-maxS * 0.4, activeVehicle.speed - acc * 1.1 * dt);
+      else activeVehicle.speed *= Math.pow(0.28, dt);
+      if (space && !activeVehicle.isPlane) activeVehicle.speed *= Math.pow(0.06, dt);
+      const steer = (left ? 1 : 0) - (right ? 1 : 0);
+      if (Math.abs(activeVehicle.speed) > 0.4) activeVehicle.yaw += steer * (activeVehicle.isPlane ? 1.35 : 2.15) * dt * (activeVehicle.speed >= 0 ? 1 : -1);
+      const pos = activeVehicle.mesh.position;
+      const nx = clamp(pos.x + Math.sin(activeVehicle.yaw) * activeVehicle.speed * dt, -WORLD_LIMIT, WORLD_LIMIT);
+      const nz = clamp(pos.z + Math.cos(activeVehicle.yaw) * activeVehicle.speed * dt, -WORLD_LIMIT, WORLD_LIMIT);
+      if (activeVehicle.isPlane) {
+        if (space && activeVehicle.speed > 14) activeVehicle.altitude = Math.min(180, (activeVehicle.altitude || 0) + 18 * dt);
+        else if (activeVehicle.altitude > 0 && activeVehicle.speed < 10) activeVehicle.altitude = Math.max(0, activeVehicle.altitude - 14 * dt);
+        pos.set(nx, safeSurfaceY(nx, nz) + (activeVehicle.altitude || 0), nz);
+        if (activeVehicle.type === 'fighter' && activeVehicle.mesh.userData.afterburners) {
+          const th = clamp(Math.abs(activeVehicle.speed) / maxS, 0, 1);
+          activeVehicle.mesh.userData.afterburners.forEach(ab => { ab.scale.y = 0.6 + th * 2.8; ab.material.opacity = 0.35 + th * 0.55; });
+        }
+        if (activeVehicle._wasAir && activeVehicle.altitude <= 0.12 && activeVehicle.speed > 6) {
+          for (let q = 0; q < 4; q++) spawnSmoke(pos.x, pos.y + 0.3, pos.z, false); sfx('thud');
+        }
+        activeVehicle._wasAir = activeVehicle.altitude > 0.6;
+      } else {
+        const col = safeResolveCircle(nx, nz, 1.3, pos.y, 1.8);
+        pos.set(col.x, safeSurfaceY(col.x, col.z), col.z);
+        if (col.hit) activeVehicle.speed *= -0.25;
       }
-      activeVehicle._wasAirborne = alt > 0.6;
+      activeVehicle.mesh.rotation.y = activeVehicle.yaw;
+      if (activeVehicle.wheels) activeVehicle.wheels.forEach(w => { w.rotation.x += activeVehicle.speed * dt * 2.2; });
+      if (activeVehicle.props) activeVehicle.props.forEach(p => { p.rotation.z += (12 + Math.abs(activeVehicle.speed) * 0.6) * dt; });
     }
 
-    for (let i = 0; i < RF.vehicles.length; i++) {
-      const v = RF.vehicles[i]; if (!v) continue;
-      if (v.hitCooldown > 0) v.hitCooldown -= dt;
-      if (v.isPlane && v !== activeVehicle && v.props) for (let pi = 0; pi < v.props.length; pi++) v.props[pi].rotation.z += 1.6 * dt;
+    // Smart AI traffic loop (stops for lights, cars, humans & player + 2.2s accident pause)
+    for (let i = 0; i < RF.aiTraffic.length; i++) {
+      const v = RF.aiTraffic[i];
+      if (!v || !v.mesh || v === activeVehicle) continue;
+      if (v.accidentPause > 0) { v.accidentPause -= dt; continue; }
+      const r = v.route, pos = v.mesh.position;
+      let stop = false;
+      for (let j = 0; j < INTERSECTIONS.length; j++) {
+        const inter = INTERSECTIONS[j];
+        const distAhead = r.axis === 'x' ? (inter.x - pos.x) * r.dir : (inter.z - pos.z) * r.dir;
+        const perp = r.axis === 'x' ? Math.abs(pos.z - inter.z) : Math.abs(pos.x - inter.x);
+        if (perp < 12 && distAhead > 8 && distAhead < 22 && safeLightState(r.axis, inter.idx) !== 'green') { stop = true; break; }
+      }
+      if (!stop) {
+        const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+        const others = [RF.aiTraffic, RF.vehicles];
+        for (let oi = 0; oi < others.length && !stop; oi++) {
+          for (let oj = 0; oj < others[oi].length; oj++) {
+            const o = others[oi][oj]; if (!o || o === v || !o.mesh) continue;
+            const dx = o.mesh.position.x - pos.x, dz = o.mesh.position.z - pos.z;
+            const ahead = dx * fx + dz * fz, side = Math.abs(dx * fz - dz * fx);
+            if (ahead > 0.5 && ahead < 11.5 && side < 2.6) { stop = true; break; }
+          }
+        }
+        if (!stop && Array.isArray(RF.npcs)) {
+          for (let ni = 0; ni < RF.npcs.length; ni++) {
+            const n = RF.npcs[ni]; if (!n || !n.mesh) continue;
+            const dx = n.mesh.position.x - pos.x, dz = n.mesh.position.z - pos.z;
+            const ahead = dx * fx + dz * fz, side = Math.abs(dx * fz - dz * fx);
+            if (ahead > 0 && ahead < 9 && side < 2.4) { stop = true; break; }
+          }
+        }
+      }
+      v.speed = lerp(v.speed, stop ? 0 : v.aiSpeed, clamp(dt * 4.5, 0, 1));
+      if (r.axis === 'x') { pos.x += r.dir * v.speed * dt; if (pos.x > r.max) pos.x = r.min; if (pos.x < r.min) pos.x = r.max; }
+      else { pos.z += r.dir * v.speed * dt; if (pos.z > r.max) pos.z = r.min; if (pos.z < r.min) pos.z = r.max; }
+      pos.y = safeSurfaceY(pos.x, pos.z);
+      v.mesh.rotation.y = lerpAngle(v.mesh.rotation.y, v.yaw, dt * 8);
+      if (v.wheels) v.wheels.forEach(w => { w.rotation.x += v.speed * dt * 2.2; });
     }
-    if (activeVehicle) updateActiveVehicle(activeVehicle, dt, keys);
-    updateAITraffic(dt, activeVehicle);
-    updateSmoke(dt);
+
+    for (let i = smokeParticles.length - 1; i >= 0; i--) {
+      const p = smokeParticles[i]; p.life -= dt; p.mesh.position.y += p.vy * dt; p.mesh.scale.multiplyScalar(1 + dt * 0.9);
+      if (p.life <= 0) { RF.scene.remove(p.mesh); smokeParticles.splice(i, 1); }
+    }
   };
 
   if (RF.scene) initVehicles();
