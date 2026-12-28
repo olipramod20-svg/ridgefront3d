@@ -1,618 +1,504 @@
-// ============================================================================
-// Ridgefront 3D — js/world.js (Realism Upgrade v5 Part 1 of 3: Fully Walled
-// Airport / Army Base with 2 Connected Entrance Roads, Enclosed Watchtowers,
-// HQ, Barracks, Realistic Hangars, Clean Roads, Flower Garden & Jungle)
-// ============================================================================
+/* ============================================================================
+ * RIDGEFRONT 3D — js/world.js
+ * Realism v6 — Part 2 of 3
+ * ============================================================================ */
+
 (function () {
   'use strict';
 
-  const RF = window.RF = window.RF || {};
-  const scene = RF.scene;
-  const WORLD_SIZE = 1800;
-  RF.WORLD_SIZE = WORLD_SIZE;
+  const RF = (window.RF = window.RF || {});
+  RF.WORLD_BUILD = 'REALISM-V6-P2';
+  RF.WORLD_SIZE = 1800;
 
-  RF.colliders = [];
-  RF.houses = [];
-  RF.decks = [];
-  RF.trafficLights = [];
-  RF.beacons = [];
-  RF.radars = [];
-  RF.roadRects = [];
-  RF.zones = [];
+  const ROAD_Y = 0.82;
+  const RIVER_HALF_W = 36;
+  const BASE = { minX: 278, maxX: 474, minZ: 112, maxZ: 338, cx: 376, cz: 225 };
 
-  let _seed = 20261229;
-  function rand() { _seed = (_seed * 1664525 + 1013904223) >>> 0; return _seed / 4294967296; }
-  function randRange(a, b) { return a + rand() * (b - a); }
-  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
-  function smoothstep(e0, e1, x) { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); }
+  function createRng(seed) {
+    let s = (seed >>> 0) || 4242;
+    return function () {
+      s = (s + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function clamp(v, min, max) { return v < min ? min : v > max ? max : v; }
   function lerp(a, b, t) { return a + (b - a) * t; }
-
-  // --------------------------------------------------------------------------
-  // 1. PROCEDURAL TEXTURES (Grass, Roads, Concrete, Hazard Stripes, Windows)
-  // --------------------------------------------------------------------------
-  function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
-  function makeTexture(canvas, rx, ry, srgb) {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping; tex.wrapT = THREE.RepeatWrapping;
-    if (rx || ry) tex.repeat.set(rx || 1, ry || 1);
-    tex.anisotropy = 4;
-    if (srgb && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  }
-
-  function createGrassTexture() {
-    const c = makeCanvas(512, 512), ctx = c.getContext('2d');
-    ctx.fillStyle = '#3f6e33'; ctx.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 650; i++) {
-      ctx.fillStyle = 'rgba(' + (50 + Math.floor(rand() * 28)) + ',' + (94 + Math.floor(rand() * 44)) + ',' + (38 + Math.floor(rand() * 22)) + ',0.22)';
-      ctx.beginPath(); ctx.arc(rand() * 512, rand() * 512, 6 + rand() * 24, 0, Math.PI * 2); ctx.fill();
-    }
-    for (let i = 0; i < 5500; i++) {
-      const x = rand() * 512, y = rand() * 512;
-      ctx.strokeStyle = rand() > 0.5 ? '#579242' : '#315928'; ctx.globalAlpha = 0.28;
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (rand() - 0.5) * 3, y - 3 - rand() * 5); ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-    return makeTexture(c, 42, 42, true);
-  }
-
-  function createAsphaltTexture(withLines, isVertical, isBridgeDeck) {
-    const w = 512, h = 512, c = makeCanvas(w, h), ctx = c.getContext('2d');
-    ctx.fillStyle = isBridgeDeck ? '#4b5058' : '#2d3137'; ctx.fillRect(0, 0, w, h);
-    for (let i = 0; i < 8200; i++) {
-      const v = isBridgeDeck ? (65 + Math.floor(rand() * 38)) : (35 + Math.floor(rand() * 30));
-      ctx.fillStyle = 'rgba(' + v + ',' + v + ',' + (v + 3) + ',0.32)'; ctx.fillRect(rand() * w, rand() * h, 2, 2);
-    }
-    if (isBridgeDeck) {
-      ctx.strokeStyle = 'rgba(20,24,28,0.55)'; ctx.lineWidth = 4;
-      ctx.beginPath();
-      if (isVertical) { ctx.moveTo(0, 128); ctx.lineTo(w, 128); ctx.moveTo(0, 384); ctx.lineTo(w, 384); }
-      else { ctx.moveTo(128, 0); ctx.lineTo(128, h); ctx.moveTo(384, 0); ctx.lineTo(384, h); }
-      ctx.stroke();
-    }
-    if (withLines) {
-      ctx.fillStyle = '#eceff4';
-      if (isVertical) {
-        ctx.fillRect(20, 0, 12, h); ctx.fillRect(w - 32, 0, 12, h);
-        ctx.fillStyle = '#f2c138';
-        ctx.fillRect(w * 0.5 - 11, 0, 7, h); ctx.fillRect(w * 0.5 + 4, 0, 7, h);
-        ctx.fillStyle = 'rgba(235,240,246,0.8)';
-        for (let y = 16; y < h; y += 64) { ctx.fillRect(136, y, 6, 30); ctx.fillRect(w - 142, y, 6, 30); }
-      } else {
-        ctx.fillRect(0, 20, w, 12); ctx.fillRect(0, h - 32, w, 12);
-        ctx.fillStyle = '#f2c138';
-        ctx.fillRect(0, h * 0.5 - 11, w, 7); ctx.fillRect(0, h * 0.5 + 4, w, 7);
-        ctx.fillStyle = 'rgba(235,240,246,0.8)';
-        for (let x = 16; x < w; x += 64) { ctx.fillRect(x, 136, 30, 6); ctx.fillRect(x, h - 142, 30, 6); }
-      }
-    }
-    return makeTexture(c, 1, 1, true);
-  }
-
-  function createCrosswalkTexture() {
-    const c = makeCanvas(256, 256), ctx = c.getContext('2d');
-    ctx.fillStyle = '#2c3036'; ctx.fillRect(0, 0, 256, 256);
-    ctx.fillStyle = '#eceff2';
-    for (let i = 28; i < 228; i += 28) {
-      ctx.fillRect(i, 8, 14, 28); ctx.fillRect(i, 220, 14, 28);
-      ctx.fillRect(8, i, 28, 14); ctx.fillRect(220, i, 28, 14);
-    }
-    return makeTexture(c, 1, 1, true);
-  }
-
-  function createConcreteTexture() {
-    const c = makeCanvas(256, 256), ctx = c.getContext('2d');
-    ctx.fillStyle = '#9fa6ae'; ctx.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 3600; i++) {
-      const v = 132 + Math.floor(rand() * 52);
-      ctx.fillStyle = 'rgba(' + v + ',' + v + ',' + (v + 3) + ',0.32)'; ctx.fillRect(rand() * 256, rand() * 256, 2, 2);
-    }
-    ctx.strokeStyle = 'rgba(65,70,78,0.34)'; ctx.lineWidth = 2;
-    ctx.strokeRect(2, 2, 124, 124); ctx.strokeRect(130, 2, 124, 124);
-    ctx.strokeRect(2, 130, 124, 124); ctx.strokeRect(130, 130, 124, 124);
-    return makeTexture(c, 2, 2, true);
-  }
-
-  function createHazardTexture() {
-    const c = makeCanvas(256, 64), ctx = c.getContext('2d');
-    ctx.fillStyle = '#facc15'; ctx.fillRect(0, 0, 256, 64);
-    ctx.fillStyle = '#18181b';
-    for (let x = -64; x < 320; x += 48) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 24, 0); ctx.lineTo(x + 56, 64); ctx.lineTo(x + 32, 64); ctx.closePath(); ctx.fill();
-    }
-    return makeTexture(c, 2, 1, true);
-  }
-
-  function createCorrugatedTexture(hex) {
-    const c = makeCanvas(256, 256), ctx = c.getContext('2d');
-    ctx.fillStyle = hex || '#6e7975'; ctx.fillRect(0, 0, 256, 256);
-    for (let x = 0; x < 256; x += 10) {
-      ctx.fillStyle = 'rgba(255,255,255,0.11)'; ctx.fillRect(x, 0, 3, 256);
-      ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(x + 5, 0, 3, 256);
-    }
-    return makeTexture(c, 3, 2, true);
-  }
-
-  function createRunwayTexture() {
-    const c = makeCanvas(512, 1024), ctx = c.getContext('2d');
-    ctx.fillStyle = '#262a30'; ctx.fillRect(0, 0, 512, 1024);
-    for (let i = 0; i < 7200; i++) {
-      const v = 30 + Math.floor(rand() * 30);
-      ctx.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',0.32)'; ctx.fillRect(rand() * 512, rand() * 1024, 2, 2);
-    }
-    ctx.fillStyle = '#f2f5f8';
-    ctx.fillRect(18, 0, 14, 1024); ctx.fillRect(480, 0, 14, 1024);
-    for (let i = 52; i < 460; i += 44) {
-      if (Math.abs(i - 246) < 28) continue;
-      ctx.fillRect(i, 22, 24, 88); ctx.fillRect(i, 914, 24, 88);
-    }
-    for (let y = 190; y < 834; y += 64) ctx.fillRect(249, y, 14, 34);
-    ctx.font = 'bold 64px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('09', 256, 152);
-    ctx.save(); ctx.translate(256, 872); ctx.rotate(Math.PI); ctx.fillText('27', 0, 0); ctx.restore();
-    return makeTexture(c, 1, 1, true);
-  }
-
-  function createSignTexture(title, sub, bg, fg, accent) {
-    const c = makeCanvas(512, 160), ctx = c.getContext('2d');
-    ctx.fillStyle = bg || '#1d2b1f'; ctx.fillRect(0, 0, 512, 160);
-    ctx.strokeStyle = accent || '#eab308'; ctx.lineWidth = 10; ctx.strokeRect(8, 8, 496, 144);
-    ctx.fillStyle = fg || '#ffffff'; ctx.font = 'bold 38px sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(title, 256, 66);
-    if (sub) { ctx.fillStyle = accent || '#eab308'; ctx.font = 'bold 19px sans-serif'; ctx.fillText(sub, 256, 118); }
-    const t = new THREE.CanvasTexture(c); t.anisotropy = 4;
-    if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  const TEX = {
-    grass: createGrassTexture(),
-    roadH: createAsphaltTexture(true, false, false),
-    roadV: createAsphaltTexture(true, true, false),
-    bridgeH: createAsphaltTexture(true, false, true),
-    crosswalk: createCrosswalkTexture(),
-    concrete: createConcreteTexture(),
-    hazard: createHazardTexture(),
-    hangar: createCorrugatedTexture('#5c6965'),
-    olive: createCorrugatedTexture('#4b5943'),
-    runway: createRunwayTexture(),
-  };
-  RF.tex = Object.assign(RF.tex || {}, TEX);
-
-  const MAT = {
-    concrete: new THREE.MeshStandardMaterial({ map: TEX.concrete, roughness: 0.9 }),
-    darkSteel: new THREE.MeshStandardMaterial({ color: 0x262d35, roughness: 0.44, metalness: 0.72 }),
-    lightSteel: new THREE.MeshStandardMaterial({ color: 0xd0d8e0, roughness: 0.36, metalness: 0.68 }),
-    wood: new THREE.MeshStandardMaterial({ color: 0x6f4b2f, roughness: 0.88 }),
-    redSteel: new THREE.MeshStandardMaterial({ color: 0xb83227, roughness: 0.5, metalness: 0.45 }),
-    whitePaint: new THREE.MeshStandardMaterial({ color: 0xeef3f7, roughness: 0.55 }),
-    hazard: new THREE.MeshStandardMaterial({ map: TEX.hazard, roughness: 0.6 }),
-    armyOlive: new THREE.MeshStandardMaterial({ map: TEX.olive, roughness: 0.82 }),
-    armySand: new THREE.MeshStandardMaterial({ color: 0xa69876, roughness: 0.88 }),
-    sandbag: new THREE.MeshStandardMaterial({ color: 0x998b69, roughness: 0.96 }),
-    hangarMat: new THREE.MeshStandardMaterial({ map: TEX.hangar, roughness: 0.68, metalness: 0.42 }),
-    glassCab: new THREE.MeshStandardMaterial({ color: 0x8cc7eb, roughness: 0.14, metalness: 0.72, transparent: true, opacity: 0.78 }),
-    lampGlow: new THREE.MeshBasicMaterial({ color: 0xfff1c4 }),
-    redBeacon: new THREE.MeshBasicMaterial({ color: 0xff2b2b }),
-    waterTank: new THREE.MeshStandardMaterial({ color: 0x5c8ab0, roughness: 0.5, metalness: 0.35 }),
-    hedge: new THREE.MeshStandardMaterial({ color: 0x2b6326, roughness: 0.92 }),
-    flowerLawn: new THREE.MeshStandardMaterial({ color: 0x4b8f36, roughness: 0.9 }),
-    water: new THREE.MeshStandardMaterial({ color: 0x38a5e0, roughness: 0.14, transparent: true, opacity: 0.85 }),
-  };
-
-  // --------------------------------------------------------------------------
-  // 2. TIGHT EXACT-FIT COLLISION SYSTEM
-  // --------------------------------------------------------------------------
-  RF.solidBox = function (x, z, w, d, minY, maxY, kind, label) {
-    const col = { type: 'box', x: x, z: z, hx: Math.max(0.05, w * 0.5), hz: Math.max(0.05, d * 0.5), minY: minY !== undefined ? minY : -10, maxY: maxY !== undefined ? maxY : 200, kind: kind || 'solid', label: label || '' };
-    RF.colliders.push(col); return col;
-  };
-  RF.solidCyl = function (x, z, r, minY, maxY, kind, label) {
-    const col = { type: 'cyl', x: x, z: z, r: Math.max(0.08, r), hx: Math.max(0.08, r), hz: Math.max(0.08, r), minY: minY !== undefined ? minY : -10, maxY: maxY !== undefined ? maxY : 200, kind: kind || 'pole', label: label || '' };
-    RF.colliders.push(col); return col;
-  };
-  RF.hitCollider = function (x, z, r, y, h) {
-    const rad = r || 0, minY = y !== undefined ? y : 0, maxY = minY + (h || 1.8);
-    for (let i = 0; i < RF.colliders.length; i++) {
-      const c = RF.colliders[i];
-      if (!c || minY >= c.maxY - 0.15 || maxY <= c.minY + 0.15) continue;
-      if (c.type === 'cyl') { const dx = x - c.x, dz = z - c.z, s = c.r + rad; if (dx * dx + dz * dz < s * s) return c; }
-      else { const cx = clamp(x, c.x - c.hx, c.x + c.hx), cz = clamp(z, c.z - c.hz, c.z + c.hz); const dx = x - cx, dz = z - cz; if (dx * dx + dz * dz < rad * rad) return c; }
-    }
+  function sfxPlay(name) { try { if (RF.sfx && typeof RF.sfx[name] === 'function') RF.sfx[name](); } catch (_) {} }
+  function getPlayerPos() {
+    if (RF.player && RF.player.position) return RF.player.position;
+    if (RF.player && RF.player.mesh && RF.player.mesh.position) return RF.player.mesh.position;
+    if (RF.camera && RF.camera.position) return RF.camera.position;
     return null;
-  };
-  RF.resolveCircle = function (x, z, r, y, h) {
-    const c = RF.hitCollider(x, z, r, y, h); if (!c) return null;
-    if (c.type === 'cyl') { const dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz) || 0.0001; return { nx: dx / d, nz: dz / d, pen: Math.max(0, (c.r + r) - d), col: c }; }
-    const cx = clamp(x, c.x - c.hx, c.x + c.hx), cz = clamp(z, c.z - c.hz, c.z + c.hz), dx = x - cx, dz = z - cz, d = Math.hypot(dx, dz);
-    if (d > 0.0001) return { nx: dx / d, nz: dz / d, pen: Math.max(0, r - d), col: c };
-    const l = Math.abs(x - (c.x - c.hx)), ri = Math.abs((c.x + c.hx) - x), b = Math.abs(z - (c.z - c.hz)), f = Math.abs((c.z + c.hz) - z), m = Math.min(l, ri, b, f);
-    if (m === l) return { nx: -1, nz: 0, pen: l + r, col: c };
-    if (m === ri) return { nx: 1, nz: 0, pen: ri + r, col: c };
-    if (m === b) return { nx: 0, nz: -1, pen: b + r, col: c };
-    return { nx: 0, nz: 1, pen: f + r, col: c };
-  };
-
-  // --------------------------------------------------------------------------
-  // 3. TERRAIN & DECK HEIGHT ENGINE (ZERO GRASS POKING THROUGH ROADS!)
-  // --------------------------------------------------------------------------
-  function riverCenterX(z) { return Math.sin(z * 0.0038) * 14; }
-  function riverHalfWidth(z) { return 32 + smoothstep(-140, -230, z) * smoothstep(-400, -270, z) * 26; }
-  RF.riverCenterX = riverCenterX; RF.riverHalfWidth = riverHalfWidth;
-
-  function flatBlend(x, z, cx, cz, rx, rz, feather) {
-    return 1 - smoothstep(0, feather, Math.max(Math.max(Math.abs(x - cx) - rx, 0), Math.max(Math.abs(z - cz) - rz, 0)));
   }
 
-  RF.baseTerrainY = function (x, z) {
-    let h = Math.sin(x * 0.009) * Math.cos(z * 0.009) * 7.2 + Math.sin(x * 0.021 + z * 0.015) * 3.4 + Math.cos(x * 0.038 - z * 0.032) * 1.1;
-    const dist = Math.hypot(x * 0.85, z * 0.85);
-    h += smoothstep(420, 790, dist) * 52 * (0.7 + 0.6 * ((Math.sin(x * 0.016) * Math.cos(z * 0.014) + 1) * 0.5));
-    h = Math.max(0.45, h + 1.8);
-
-    const f = Math.max(
-      flatBlend(x, z, -175, -20, 108, 128, 36),
-      flatBlend(x, z, 175, -20, 108, 128, 36),
-      flatBlend(x, z, -205, -265, 112, 82, 36),
-      flatBlend(x, z, 195, -265, 98, 76, 36),
-      flatBlend(x, z, -172, 188, 72, 68, 34),
-      flatBlend(x, z, -295, 155, 62, 54, 30),
-      flatBlend(x, z, 376, 225, 118, 122, 36),
-      flatBlend(x, z, 0, 0, 410, 18, 22),        // Main E-W Highway
-      flatBlend(x, z, 0, -220, 360, 18, 22),     // North Bay Blvd
-      flatBlend(x, z, 0, 160, 330, 18, 22),      // South Arch Road (to West Gate)
-      flatBlend(x, z, 376, 56, 18, 72, 20),      // NEW North Airport Access Road (to North Gate!)
-      flatBlend(x, z, -120, -40, 18, 300, 22),
-      flatBlend(x, z, 120, -40, 18, 300, 22),
-      flatBlend(x, z, -205, -110, 105, 16, 20),
-      flatBlend(x, z, 205, -110, 105, 16, 20)
-    );
-    h = lerp(h, 0.6, f);
-
-    const rcx = riverCenterX(z), rhw = riverHalfWidth(z), dr = Math.abs(x - rcx);
-    if (dr < rhw + 22) h = lerp(h, -5.2, 1 - smoothstep(rhw - 6, rhw + 22, dr));
-    return h;
+  const decks = [], colliders = [];
+  RF.registerDeck = function registerDeck(def) {
+    if (!def) return;
+    decks.push({
+      minX: Math.min(def.minX, def.maxX), maxX: Math.max(def.minX, def.maxX),
+      minZ: Math.min(def.minZ, def.maxZ), maxZ: Math.max(def.minZ, def.maxZ),
+      y: typeof def.y === 'number' ? def.y : ROAD_Y, label: def.label || 'deck'
+    });
   };
-
-  RF.registerDeck = function (def) { RF.decks.push(def); return def; };
-  RF.getDeckY = function (x, z) {
-    let best = null;
-    for (let i = 0; i < RF.decks.length; i++) {
-      const d = RF.decks[i];
-      if (Math.abs(x - d.x) <= d.hx && Math.abs(z - d.z) <= d.hz) {
-        let y = d.topY;
-        if (d.rampAxis === 'x') y = lerp(d.startY, d.endY, clamp((x - (d.x - d.hx)) / (d.hx * 2), 0, 1));
-        else if (d.rampAxis === 'z') y = lerp(d.startY, d.endY, clamp((z - (d.z - d.hz)) / (d.hz * 2), 0, 1));
-        if (best === null || y > best) best = y;
-      }
+  RF.getDeckY = function getDeckY(x, z) {
+    let best = -Infinity;
+    for (let i = 0; i < decks.length; i++) {
+      const d = decks[i];
+      if (x >= d.minX && x <= d.maxX && z >= d.minZ && z <= d.maxZ && d.y > best) best = d.y;
     }
-    return best;
+    return best === -Infinity ? null : best;
   };
-  RF.getSurfaceY = function (x, z) {
-    const base = RF.baseTerrainY(x, z), deck = RF.getDeckY(x, z);
-    return (deck !== null && deck >= base - 0.5) ? deck : base;
+
+  function inRoadCorridor(x, z, pad) {
+    const p = pad || 0;
+    if (Math.abs(z) <= 10.5 + p && Math.abs(x) <= 460 + p) return true;
+    if (Math.abs(z + 220) <= 9.5 + p && Math.abs(x) <= 385 + p) return true;
+    if (Math.abs(z - 160) <= 9.5 + p && x >= -360 - p && x <= 290 + p) return true;
+    if (Math.abs(x + 120) <= 9.5 + p && z >= -335 - p && z <= 275 + p) return true;
+    if (Math.abs(x - 120) <= 9.5 + p && z >= -335 - p && z <= 275 + p) return true;
+    if (Math.abs(z + 110) <= 8.5 + p && ((x >= -265 - p && x <= -110 + p) || (x >= 110 - p && x <= 265 + p))) return true;
+    if (Math.abs(x - 376) <= 8.5 + p && z >= -10 - p && z <= 122 + p) return true;
+    return false;
+  }
+  function inAirportBase(x, z, pad) { const p = pad || 0; return x >= BASE.minX - p && x <= BASE.maxX + p && z >= BASE.minZ - p && z <= BASE.maxZ + p; }
+  function inFlowerGarden(x, z, pad) { const p = pad || 0; return Math.abs(x + 295) <= 43 + p && Math.abs(z - 155) <= 34 + p; }
+  function inFlatDistrict(x, z) {
+    if (inRoadCorridor(x, z, 10) || inAirportBase(x, z, 16) || inFlowerGarden(x, z, 12)) return true;
+    if (x >= -265 && x <= -118 && z >= -128 && z <= 14) return true;
+    if (x >= 118 && x <= 265 && z >= -128 && z <= 14) return true;
+    if (x >= -268 && x <= -122 && z >= -316 && z <= -214) return true;
+    if (x >= -245 && x <= -126 && z >= 134 && z <= 258) return true;
+    return false;
+  }
+
+  RF.baseTerrainY = function baseTerrainY(x, z) {
+    const absX = Math.abs(x);
+    if (absX < RIVER_HALF_W + 18) {
+      if (absX <= RIVER_HALF_W) return -4.2;
+      const t = clamp((absX - RIVER_HALF_W) / 18, 0, 1);
+      return lerp(-4.2, 0.0, t * t);
+    }
+    if (inFlatDistrict(x, z)) return 0.0;
+    const dCenter = Math.hypot(x, z);
+    const hillMask = clamp((dCenter - 190) / 180, 0, 1);
+    const h1 = Math.sin(x * 0.011) * Math.cos(z * 0.011) * 7.5;
+    const h2 = Math.sin(x * 0.023 + 1.4) * Math.sin(z * 0.019 - 0.8) * 3.2;
+    const outerRim = dCenter > 470 ? Math.pow((dCenter - 470) / 210, 1.55) * 42 : 0;
+    return Math.max(0, (h1 + h2 + 4.5) * hillMask * 0.45 + outerRim);
+  };
+
+  RF.getSurfaceY = function getSurfaceY(x, z) {
+    const deck = RF.getDeckY(x, z), base = RF.baseTerrainY(x, z);
+    if (deck !== null) return Math.max(deck, base);
+    if (inRoadCorridor(x, z, 0.2) && Math.abs(x) >= RIVER_HALF_W - 2) return Math.max(base, ROAD_Y);
+    return base;
   };
   RF.terrainY = RF.getSurfaceY; RF.groundY = RF.getSurfaceY; RF.getHeight = RF.getSurfaceY;
 
-  function registerRoadRect(x, z, w, d) { RF.roadRects.push({ x: x, z: z, hx: w * 0.5, hz: d * 0.5 }); }
-  RF.isOnRoad = function (x, z, pad) {
-    const p = pad || 0;
-    for (let i = 0; i < RF.roadRects.length; i++) {
-      const r = RF.roadRects[i];
-      if (Math.abs(x - r.x) < r.hx + p && Math.abs(z - r.z) < r.hz + p) return true;
-    }
-    return false;
+  RF.solidBox = function solidBox(x, z, w, d, minY, maxY, kind, label) {
+    colliders.push({ type: 'box', x, z, hw: w * 0.5, hd: d * 0.5, minY: minY !== undefined ? minY : -10, maxY: maxY !== undefined ? maxY : 50, kind: kind || 'wall', label: label || '' });
   };
-
-  // Terrain & River Water
-  const tSegs = 180, terrainGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, tSegs, tSegs);
-  terrainGeo.rotateX(-Math.PI / 2);
-  const posAttr = terrainGeo.attributes.position, colArr = new Float32Array(posAttr.count * 3), tmpC = new THREE.Color();
-  for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i), vz = posAttr.getZ(i), vy = RF.baseTerrainY(vx, vz);
-    posAttr.setY(i, vy);
-    const dr = Math.abs(vx - riverCenterX(vz)), rhw = riverHalfWidth(vz);
-    if (vy < -0.6) tmpC.setHex(0x5b5442);
-    else if (dr < rhw + 7 && vy < 2.2) tmpC.setHex(0x9a8d69);
-    else if (vy > 30) tmpC.setHex(0xd8dde2);
-    else if (vy > 15) tmpC.setHex(0x6d7772);
-    else if (vy > 5) tmpC.setHex(0x4b7738);
-    else tmpC.setHex(0x568d3e);
-    colArr[i * 3] = tmpC.r; colArr[i * 3 + 1] = tmpC.g; colArr[i * 3 + 2] = tmpC.b;
-  }
-  terrainGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3)); terrainGeo.computeVertexNormals();
-  const terrainMesh = new THREE.Mesh(terrainGeo, new THREE.MeshStandardMaterial({ map: TEX.grass, vertexColors: true, roughness: 0.94 }));
-  terrainMesh.receiveShadow = true; scene.add(terrainMesh);
-
-  const waterMesh = new THREE.Mesh(new THREE.PlaneGeometry(170, WORLD_SIZE, 20, 60).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1c6ba0, roughness: 0.16, metalness: 0.55, transparent: true, opacity: 0.88 }));
-  waterMesh.position.set(0, -1.25, 0); scene.add(waterMesh); RF.waterMesh = waterMesh;
-
-  // --------------------------------------------------------------------------
-  // 4. CLEAN ROADS + TWO CONNECTED AIRPORT / ARMY BASE ACCESS ROADS
-  // --------------------------------------------------------------------------
-  const ROAD_Y = 0.82;
-  function addRoadSegment(x, z, w, d, isVert) {
-    const tex = (isVert ? TEX.roadV : TEX.roadH).clone(); tex.needsUpdate = true;
-    const tiles = Math.max(1, Math.round((isVert ? d : w) / 22));
-    if (isVert) tex.repeat.set(1, tiles); else tex.repeat.set(tiles, 1);
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.84 }));
-    m.rotation.x = -Math.PI / 2; m.position.set(x, ROAD_Y, z); m.receiveShadow = true; scene.add(m);
-    registerRoadRect(x, z, w + 4, d + 4);
-  }
-  function addCrosswalk(x, z, s) {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(s || 16.5, s || 16.5), new THREE.MeshStandardMaterial({ map: TEX.crosswalk, roughness: 0.84 }));
-    m.rotation.x = -Math.PI / 2; m.position.set(x, ROAD_Y + 0.03, z); m.receiveShadow = true; scene.add(m);
-    registerRoadRect(x, z, (s || 16.5) + 2, (s || 16.5) + 2);
-  }
-
-  addRoadSegment(-230, 0, 276, 15, false);
-  addRoadSegment(246, 0, 308, 15, false);      // Reaches x = 400 past North Airport turnoff!
-  addRoadSegment(-120, -40, 14, 520, true);
-  addRoadSegment(120, -40, 14, 520, true);
-  addRoadSegment(-242, -220, 148, 14, false);
-  addRoadSegment(232, -220, 136, 14, false);
-  addRoadSegment(-186, 160, 142, 13, false);
-  addRoadSegment(192, 160, 174, 13, false);    // Road #1 straight into West Airport Gate (x=278, z=160)!
-  addRoadSegment(376, 56, 14, 112, true);      // Road #2 straight into North Airport Gate (x=376, z=112)!
-  addRoadSegment(-205, -110, 155, 12, false);
-  addRoadSegment(205, -110, 155, 12, false);
-
-  [[-120, 0], [120, 0], [376, 0], [-120, -110], [120, -110], [-120, -220], [120, -220], [-120, 160], [120, 160]].forEach(function (pt) {
-    addCrosswalk(pt[0], pt[1], 16.5);
-  });
-
-  // --------------------------------------------------------------------------
-  // 5. THREE ADVANCED BRIDGES
-  // --------------------------------------------------------------------------
-  function addBridgeLamp(x, dy, z) {
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 6.2, 6), MAT.darkSteel); p.position.set(x, dy + 3.1, z);
-    const h = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.2, 0.75), MAT.lampGlow); h.position.set(x, dy + 6.1, z + (z < 0 ? 0.6 : -0.6));
-    scene.add(p, h);
-  }
-  function addRampAndDeck(cx, cz, span, ramp, w, dy, gy) {
-    const half = span * 0.5;
-    RF.registerDeck({ x: cx, z: cz, hx: half, hz: w * 0.5 + 1, topY: dy, rampAxis: null });
-    const wRx = cx - half - ramp * 0.5, eRx = cx + half + ramp * 0.5;
-    RF.registerDeck({ x: wRx, z: cz, hx: ramp * 0.5 + 0.5, hz: w * 0.5 + 1, topY: dy, rampAxis: 'x', startY: gy, endY: dy });
-    RF.registerDeck({ x: eRx, z: cz, hx: ramp * 0.5 + 0.5, hz: w * 0.5 + 1, topY: dy, rampAxis: 'x', startY: dy, endY: gy });
-    const dTex = TEX.bridgeH.clone(); dTex.needsUpdate = true; dTex.repeat.set(Math.max(2, Math.round(span / 20)), 1);
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(span, 1.2, w), new THREE.MeshStandardMaterial({ map: dTex, roughness: 0.78 }));
-    slab.position.set(cx, dy - 0.6, cz); slab.receiveShadow = true; scene.add(slab);
-    const rise = dy - gy, hyp = Math.hypot(ramp, rise), ang = Math.atan2(rise, ramp);
-    const rMat = new THREE.MeshStandardMaterial({ map: dTex, roughness: 0.82 });
-    const wR = new THREE.Mesh(new THREE.BoxGeometry(hyp, 1.05, w), rMat); wR.position.set(wRx, gy + rise * 0.5 - 0.52, cz); wR.rotation.z = ang;
-    const eR = new THREE.Mesh(new THREE.BoxGeometry(hyp, 1.05, w), rMat); eR.position.set(eRx, gy + rise * 0.5 - 0.52, cz); eR.rotation.z = -ang;
-    scene.add(wR, eR);
-    [-1, 1].forEach(function (s) {
-      const rz = cz + s * (w * 0.5 + 0.32);
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(span, 1.0, 0.45), MAT.concrete); bar.position.set(cx, dy + 0.5, rz);
-      const rl = new THREE.Mesh(new THREE.BoxGeometry(span, 0.16, 0.52), MAT.darkSteel); rl.position.set(cx, dy + 1.1, rz);
-      scene.add(bar, rl); RF.solidBox(cx, rz, span, 0.5, dy, dy + 1.6, 'rail');
-    });
-    registerRoadRect(cx, cz, span + ramp * 2, w + 6);
-  }
-  function addCablePylon(px, cz, dy, w, h, cSpan, cCnt) {
-    const lo = w * 0.5 + 0.9;
-    [-1, 1].forEach(function (s) {
-      const leg = new THREE.Mesh(new THREE.BoxGeometry(2.8, h + 6, 2.2), MAT.concrete); leg.position.set(px, (h - 6) * 0.5, cz + s * lo); scene.add(leg);
-      RF.solidBox(px, cz + s * lo, 2.8, 2.2, -6, h, 'pillar');
-      const b = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 8), MAT.redBeacon.clone()); b.position.set(px, h + 2.5, cz + s * lo); scene.add(b);
-      RF.beacons.push({ mesh: b, phase: rand() * 6, speed: 2.8 });
-    });
-    const bm = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.8, w + 3.2), MAT.lightSteel); bm.position.set(px, h - 2.0, cz); scene.add(bm);
-    const pts = [];
-    for (let i = 1; i <= cCnt; i++) {
-      const dist = (cSpan / cCnt) * i, ay = h - 2.8 - i * 1.1;
-      [-1, 1].forEach(function (dx) { [-1, 1].forEach(function (sz) { pts.push(new THREE.Vector3(px, ay, cz + sz * lo), new THREE.Vector3(px + dx * dist, dy + 0.9, cz + sz * lo)); }); });
+  RF.solidCyl = function solidCyl(x, z, r, minY, maxY, kind, label) {
+    colliders.push({ type: 'cyl', x, z, r, minY: minY !== undefined ? minY : -10, maxY: maxY !== undefined ? maxY : 50, kind: kind || 'pillar', label: label || '' });
+  };
+  RF.hitCollider = function hitCollider(x, z, r, y, h) {
+    const rad = r || 0.4, py = y || 0, ph = h || 1.7;
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (py + ph <= c.minY || py >= c.maxY) continue;
+      if (c.type === 'cyl') { if (Math.hypot(x - c.x, z - c.z) < c.r + rad) return c; }
+      else if (Math.abs(x - c.x) < c.hw + rad && Math.abs(z - c.z) < c.hd + rad) return c;
     }
-    scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xe6edf5 })));
-  }
-  addRampAndDeck(0, 0, 128, 28, 17, 3.2, ROAD_Y); addCablePylon(-32, 0, 3.2, 17, 26, 28, 5); addCablePylon(32, 0, 3.2, 17, 26, 28, 5);
-  [-48, 0, 48].forEach(function (x) { addBridgeLamp(x, 3.2, -8.3); addBridgeLamp(x, 3.2, 8.3); });
-  addRampAndDeck(0, -220, 196, 44, 19, 5.4, ROAD_Y); addCablePylon(-52, -220, 5.4, 19, 44, 46, 8); addCablePylon(52, -220, 5.4, 19, 44, 46, 8);
-  [-80, -35, 35, 80].forEach(function (x) { addBridgeLamp(x, 5.4, -229.3); addBridgeLamp(x, 5.4, -210.7); });
-  addRampAndDeck(0, 160, 148, 34, 15, 4.2, ROAD_Y);
-  [-1, 1].forEach(function (s) {
-    const zP = 160 + s * 7.9, aPts = [];
-    for (let i = 0; i <= 26; i++) { const t = i / 26, x = lerp(-66, 66, t), n = (t - 0.5) * 2; aPts.push(new THREE.Vector3(x, 4.2 + (1 - n * n) * 21, zP)); }
-    scene.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(aPts), 30, 0.65, 8, false), MAT.redSteel));
-    const hPts = []; for (let i = 2; i < 25; i += 2) hPts.push(aPts[i].clone(), new THREE.Vector3(aPts[i].x, 4.2, zP));
-    scene.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(hPts), new THREE.LineBasicMaterial({ color: 0xe6edf5 })));
-  });
-
-  // --------------------------------------------------------------------------
-  // 6. FULLY WALLED AIRPORT / ARMY BASE CAMP (2 GUARDED GATES, ENCLOSED BUILDINGS!)
-  // --------------------------------------------------------------------------
-  function buildArmyBase() {
-    const bx = 376, bz = 225, by = 0.68, bw = 196, bd = 226;
-    const basePad = new THREE.Mesh(new THREE.PlaneGeometry(bw, bd), new THREE.MeshStandardMaterial({ color: 0x393e45, roughness: 0.92 }));
-    basePad.rotation.x = -Math.PI / 2; basePad.position.set(bx, by + 0.04, bz); basePad.receiveShadow = true; scene.add(basePad);
-
-    // Solid Perimeter Wall with Security Cap (ONLY 2 OPEN GATES: West z=160 & North x=376!)
-    function secWall(wx, wz, ww, wd) {
-      const wMesh = new THREE.Mesh(new THREE.BoxGeometry(ww, 3.6, wd), MAT.concrete);
-      wMesh.position.set(wx, by + 1.8, wz); wMesh.castShadow = true; wMesh.receiveShadow = true;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(ww + 0.2, 0.45, wd + 0.2), MAT.darkSteel);
-      cap.position.set(wx, by + 3.82, wz);
-      scene.add(wMesh, cap);
-      RF.solidBox(wx, wz, ww, wd, by, by + 4.2, 'wall', 'Airport Security Wall');
-    }
-    secWall(323, 112, 90, 1.5);     // North wall west of North Gate (x=278..368)
-    secWall(429, 112, 90, 1.5);     // North wall east of North Gate (x=384..474)
-    secWall(bx, 338, bw, 1.5);      // South solid wall
-    secWall(474, bz, 1.5, bd);      // East solid wall
-    secWall(278, 131.5, 1.5, 39);   // West wall north of West Gate (z=112..151)
-    secWall(278, 253.5, 1.5, 169);  // West wall south of West Gate (z=169..338)
-
-    // Guarded West Main Gate (z=160) & North Airport Gate (x=376)
-    function addGate(gx, gz, rot90, title, sub) {
-      const g = new THREE.Group(); g.position.set(gx, by, gz); if (rot90) g.rotation.y = Math.PI * 0.5;
-      [-9.2, 9.2].forEach(function (ox) {
-        const pil = new THREE.Mesh(new THREE.BoxGeometry(2.0, 7.6, 2.0), MAT.concrete); pil.position.set(ox, 3.8, 0); pil.castShadow = true; g.add(pil);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.5, 2.3), MAT.hazard); cap.position.set(ox, 7.6, 0); g.add(cap);
-      });
-      const sign = new THREE.Mesh(new THREE.BoxGeometry(16.6, 2.8, 0.65), [
-        MAT.darkSteel, MAT.darkSteel, MAT.darkSteel, MAT.darkSteel,
-        new THREE.MeshBasicMaterial({ map: createSignTexture(title, sub, '#1a261c', '#ffffff', '#facc15') }),
-        new THREE.MeshBasicMaterial({ map: createSignTexture(title, sub, '#1a261c', '#ffffff', '#facc15') }),
-      ]);
-      sign.position.set(0, 7.5, 0); g.add(sign);
-      // Enclosed guard booth with glass windows
-      const booth = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.9, 3.2), MAT.armyOlive); booth.position.set(12.2, 1.45, 3.0); g.add(booth);
-      const bWin = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.1, 3.3), MAT.glassCab); bWin.position.set(12.2, 1.95, 3.0); g.add(bWin);
-      const bRoof = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.3, 3.6), MAT.darkSteel); bRoof.position.set(12.2, 3.05, 3.0); g.add(bRoof);
-      scene.add(g);
-    }
-    addGate(278, 160, true, 'RIDGEFRONT AIR BASE', 'WEST MAIN GATE · ROAD 1');
-    addGate(376, 112, false, 'AIRPORT NORTH GATE', 'HIGHWAY ACCESS · ROAD 2');
-
-    // Long 200m Marked Runway (x = 432)
-    const runway = new THREE.Mesh(new THREE.PlaneGeometry(36, 198), new THREE.MeshStandardMaterial({ map: TEX.runway, roughness: 0.85 }));
-    runway.rotation.x = -Math.PI / 2; runway.position.set(432, by + 0.08, bz); runway.receiveShadow = true; scene.add(runway);
-    registerRoadRect(432, bz, 44, 204);
-    for (let z = bz - 92; z <= bz + 92; z += 20) {
-      [-18.8, 18.8].forEach(function (ox) { const l = new THREE.Mesh(new THREE.SphereGeometry(0.32, 6, 6), MAT.lampGlow); l.position.set(432 + ox, by + 0.45, z); scene.add(l); });
-    }
-
-    // Twin Realistic ENCLOSED Hangars (solid walls, arched roof, hazard header, warm interior lights!)
-    function addHangar(hx, hz) {
-      const bW = new THREE.Mesh(new THREE.BoxGeometry(1.5, 11.5, 28), MAT.hangarMat); bW.position.set(hx - 14, by + 5.75, hz);
-      const nW = new THREE.Mesh(new THREE.BoxGeometry(28, 11.5, 1.5), MAT.hangarMat); nW.position.set(hx, by + 5.75, hz - 13.3);
-      const sW = nW.clone(); sW.position.z = hz + 13.3;
-      const arch = new THREE.Mesh(new THREE.CylinderGeometry(14, 14, 28, 18, 1, false, 0, Math.PI), MAT.hangarMat);
-      arch.rotation.z = Math.PI / 2; arch.rotation.y = Math.PI / 2; arch.scale.set(1, 0.44, 1); arch.position.set(hx, by + 11.4, hz);
-      const hzBand = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.1, 27.6), MAT.hazard); hzBand.position.set(hx + 13.8, by + 10.9, hz);
-      const intLight = new THREE.Mesh(new THREE.BoxGeometry(18, 0.25, 1.2), MAT.lampGlow); intLight.position.set(hx, by + 10.8, hz);
-      scene.add(bW, nW, sW, arch, hzBand, intLight);
-      RF.solidBox(hx - 14, hz, 1.5, 28, by, by + 12, 'wall');
-      RF.solidBox(hx, hz - 13.3, 28, 1.5, by, by + 12, 'wall');
-      RF.solidBox(hx, hz + 13.3, 28, 1.5, by, by + 12, 'wall');
-    }
-    addHangar(352, 200); addHangar(352, 246);
-
-    // ENCLOSED Realistic Watchtowers (glass cabin, railings, roof, spotlight, beacon!)
-    function addWatchtower(tx, tz) {
-      const g = new THREE.Group(); g.position.set(tx, by, tz);
-      [[-1.8, -1.8], [1.8, -1.8], [1.8, 1.8], [-1.8, 1.8]].forEach(function (pt) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 10.5, 0.45), MAT.darkSteel); leg.position.set(pt[0], 5.25, pt[1]); leg.castShadow = true; g.add(leg);
-      });
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.45, 5.6), MAT.concrete); deck.position.y = 10.5; g.add(deck);
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.3, 4.4), MAT.armyOlive); wall.position.y = 11.35; g.add(wall);
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(4.3, 1.4, 4.3), MAT.glassCab); glass.position.y = 12.7; g.add(glass);
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(4.2, 1.6, 4), MAT.darkSteel); roof.position.y = 14.2; roof.rotation.y = Math.PI * 0.25; g.add(roof);
-      const b = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), MAT.redBeacon.clone()); b.position.y = 15.1; g.add(b);
-      scene.add(g); RF.beacons.push({ mesh: b, phase: rand() * 5, speed: 3 });
-      RF.solidBox(tx, tz, 4.2, 4.2, by, by + 14, 'tower', 'Watchtower');
-    }
-    addWatchtower(288, 122); addWatchtower(462, 122); addWatchtower(288, 326);
-
-    // ENCLOSED Command HQ + 2 Barracks Halls (windows, doors, steps, AC units!)
-    function addArmyBuilding(ax, az, w, d, h, mat, label) {
-      const g = new THREE.Group(); g.position.set(ax, by, az);
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); body.position.y = h * 0.5; body.castShadow = true; body.receiveShadow = true; g.add(body);
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.6, d + 0.6), MAT.darkSteel); roof.position.y = h + 0.3; g.add(roof);
-      const door = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.8, 0.3), MAT.darkSteel); door.position.set(0, 1.4, d * 0.5 + 0.12); g.add(door);
-      for (let sx = -w * 0.34; sx <= w * 0.34; sx += w * 0.34) {
-        if (Math.abs(sx) < 2) continue;
-        const win = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.5, 0.22), MAT.glassCab); win.position.set(sx, h * 0.62, d * 0.5 + 0.08); g.add(win);
-        const winB = win.clone(); winB.position.z = -d * 0.5 - 0.08; g.add(winB);
-      }
-      const ac = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.1, 1.8), MAT.concrete); ac.position.set(w * 0.22, h + 1.1, 0); g.add(ac);
-      scene.add(g); RF.solidBox(ax, az, w, d, by, by + h + 0.6, 'building', label);
-    }
-    addArmyBuilding(322, 134, 24, 16, 11.5, MAT.armySand, 'Command HQ');
-    addArmyBuilding(306, 196, 20, 11, 6.4, MAT.armyOlive, 'Barracks A');
-    addArmyBuilding(306, 224, 20, 11, 6.4, MAT.armyOlive, 'Barracks B');
-
-    // Fuel Tanks + Sandbag Barrier + 2 Helipads + ATC Radar Tower
-    [296, 310].forEach(function (fx) {
-      const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 7.6, 14), MAT.whitePaint); tank.position.set(fx, by + 3.8, 304); scene.add(tank);
-      RF.solidCyl(fx, 304, 3.4, by, by + 7.6, 'tank');
-    });
-    const sb = new THREE.Mesh(new THREE.BoxGeometry(10, 1.2, 1.6), MAT.sandbag); sb.position.set(324, by + 0.6, 152); scene.add(sb);
-    RF.solidBox(324, 152, 10, 1.6, by, by + 1.3, 'sandbag');
-    addRadarTower(398, 144, 'Airport ATC Tower');
-    RF.zones.push({ name: 'ARMY BASE', x: bx, z: bz });
-  }
-
-  function addRadarTower(x, z, label) {
-    const by = RF.baseTerrainY(x, z);
-    const sh = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.6, 16, 12), MAT.concrete); sh.position.set(x, by + 8, z); scene.add(sh);
-    const gl = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 3.6, 3.0, 14), MAT.glassCab); gl.position.set(x, by + 17.5, z); scene.add(gl);
-    const cp = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.2, 0.8, 14), MAT.whitePaint); cp.position.set(x, by + 19.4, z); scene.add(cp);
-    const rGrp = new THREE.Group(); rGrp.position.set(x, by + 21.2, z); rGrp.add(new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.55, 0.45), new THREE.MeshStandardMaterial({ color: 0xeab308 }))); scene.add(rGrp);
-    RF.solidCyl(x, z, 3.5, by, by + 20, 'tower', label); RF.radars.push({ group: rGrp, speed: 1.45 });
-  }
-
-  // Massive Flower Garden, Traffic Lights, Poles, Jungle & Grass
-  function buildMegaFlowerGarden() {
-    const gx = -295, gz = 155, gw = 86, gd = 68, gy = RF.baseTerrainY(gx, gz) + 0.1;
-    const lawn = new THREE.Mesh(new THREE.PlaneGeometry(gw, gd), MAT.flowerLawn); lawn.rotation.x = -Math.PI / 2; lawn.position.set(gx, gy, gz); scene.add(lawn);
-    const pMat = new THREE.MeshStandardMaterial({ color: 0xc2b9a7, roughness: 0.9 });
-    const p1 = new THREE.Mesh(new THREE.PlaneGeometry(gw, 4.2), pMat); p1.rotation.x = -Math.PI / 2; p1.position.set(gx, gy + 0.04, gz);
-    const p2 = new THREE.Mesh(new THREE.PlaneGeometry(4.2, gd), pMat); p2.rotation.x = -Math.PI / 2; p2.position.set(gx, gy + 0.04, gz);
-    scene.add(p1, p2);
-    const basin = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.6, 0.9, 18), MAT.concrete); basin.position.set(gx, gy + 0.45, gz);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(6.8, 3.8, 8), MAT.whitePaint); roof.position.set(gx, gy + 6.4, gz); scene.add(basin, roof);
-    RF.solidCyl(gx, gz, 4.8, gy, gy + 2.2, 'fountain');
-    const cols = [0xe11d48, 0xfacc15, 0xf43f5e, 0x8b5cf6, 0xf97316, 0xfef08a];
-    for (let b = 0; b < 6; b++) {
-      const fx = gx + ((b % 3) - 1) * 24, fz = gz + (b < 3 ? -1 : 1) * 18;
-      if (Math.abs(fx - gx) < 6 && Math.abs(fz - gz) < 6) continue;
-      const bed = new THREE.Mesh(new THREE.BoxGeometry(16, 0.3, 12), MAT.wood); bed.position.set(fx, gy + 0.15, fz); scene.add(bed);
-      const bm = new THREE.MeshStandardMaterial({ color: cols[b], roughness: 0.7 });
-      for (let i = 0; i < 16; i++) {
-        const fl = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42, 0), bm);
-        fl.position.set(fx - 6.0 + (i % 4) * 4.0, gy + 0.95, fz - 4.0 + Math.floor(i / 4) * 2.6); scene.add(fl);
+    return null;
+  };
+  RF.resolveCircle = function resolveCircle(x, z, r, y, h) {
+    let cx = x, cz = z, hit = false;
+    const rad = r || 0.4, py = y || 0, ph = h || 1.7;
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (py + ph <= c.minY || py >= c.maxY) continue;
+        if (c.type === 'cyl') {
+          const dx = cx - c.x, dz = cz - c.z, dist = Math.hypot(dx, dz) || 0.0001, minD = c.r + rad;
+          if (dist < minD) { const push = minD - dist; cx += (dx / dist) * push; cz += (dz / dist) * push; hit = true; }
+        } else {
+          const dx = cx - c.x, dz = cz - c.z, ox = c.hw + rad - Math.abs(dx), oz = c.hd + rad - Math.abs(dz);
+          if (ox > 0 && oz > 0) { hit = true; if (ox < oz) cx += dx >= 0 ? ox : -ox; else cz += dz >= 0 ? oz : -oz; }
+        }
       }
     }
-    RF.zones.push({ name: 'FLOWER GARDEN', x: gx, z: gz });
-  }
-
-  function addTrafficLight(x, z, rotY, phaseOffset) {
-    const by = RF.baseTerrainY(x, z), g = new THREE.Group(); g.position.set(x, by, z); g.rotation.y = rotY;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 6.2, 8), MAT.darkSteel); pole.position.y = 3.1;
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.18, 0.18), MAT.darkSteel); arm.position.set(1.85, 5.9, 0);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.85, 0.55), MAT.darkSteel); head.position.set(3.4, 5.2, 0);
-    const rM = new THREE.MeshBasicMaterial({ color: 0x3a0f0f }), yM = new THREE.MeshBasicMaterial({ color: 0x3a2e08 }), gM = new THREE.MeshBasicMaterial({ color: 0x0b3618 });
-    const rL = new THREE.Mesh(new THREE.CircleGeometry(0.19, 10), rM); rL.position.set(3.4, 5.75, 0.29);
-    const yL = new THREE.Mesh(new THREE.CircleGeometry(0.19, 10), yM); yL.position.set(3.4, 5.2, 0.29);
-    const gL = new THREE.Mesh(new THREE.CircleGeometry(0.19, 10), gM); gL.position.set(3.4, 4.65, 0.29);
-    g.add(pole, arm, head, rL, yL, gL); scene.add(g);
-    RF.solidCyl(x, z, 0.2, by, by + 6, 'pole'); RF.trafficLights.push({ red: rM, yellow: yM, green: gM, phase: phaseOffset || 0 });
-  }
-  [[-120, 0], [120, 0], [376, 0], [-120, -110], [120, -110], [-120, -220], [120, -220], [-120, 160], [120, 160]].forEach(function (pt, idx) {
-    addTrafficLight(pt[0] - 9.5, pt[1] + 9.5, 0, idx % 2 === 0 ? 0 : 0.5);
-    addTrafficLight(pt[0] + 9.5, pt[1] - 9.5, Math.PI, idx % 2 === 0 ? 0 : 0.5);
-  });
-
-  // East Valley Jungle + Outer Trees (avoiding North Airport Road x = 376!)
-  for (let i = 0; i < 110; i++) {
-    const jx = randRange(286, 468), jz = randRange(-186, -24);
-    if (RF.isOnRoad(jx, jz, 12)) continue;
-    const y = RF.baseTerrainY(jx, jz), s = 1.0 + rand() * 0.6;
-    const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.28 * s, 0.4 * s, 3.8 * s, 7), MAT.wood); tr.position.set(jx, y + 1.9 * s, jz);
-    const cr = new THREE.Mesh(new THREE.DodecahedronGeometry(2.3 * s, 0), new THREE.MeshStandardMaterial({ color: rand() > 0.5 ? 0x2e7d32 : 0x438e36, roughness: 0.88 })); cr.position.set(jx, y + 5.1 * s, jz);
-    scene.add(tr, cr); RF.solidCyl(jx, jz, 0.36 * s, y, y + 6 * s, 'tree');
-  }
-  addRadarTower(198, -280, 'Bay Radar');
-  buildArmyBase();
-  buildMegaFlowerGarden();
-
-  let _wt = 0;
-  RF.updateWorld = function (dt) {
-    _wt += dt || 0.016;
-    const cycleLen = 14.0;
-    for (let i = 0; i < RF.trafficLights.length; i++) {
-      const tl = RF.trafficLights[i], t = ((_wt + tl.phase * cycleLen) % cycleLen) / cycleLen;
-      if (t < 0.42) { tl.green.color.setHex(0x28ff5c); tl.yellow.color.setHex(0x3a2e08); tl.red.color.setHex(0x3a0f0f); }
-      else if (t < 0.52) { tl.green.color.setHex(0x0b3618); tl.yellow.color.setHex(0xffcb2b); tl.red.color.setHex(0x3a0f0f); }
-      else { tl.green.color.setHex(0x0b3618); tl.yellow.color.setHex(0x3a2e08); tl.red.color.setHex(0xff2e2e); }
-    }
-    for (let i = 0; i < RF.beacons.length; i++) RF.beacons[i].mesh.material.color.setHex(Math.sin(_wt * RF.beacons[i].speed + RF.beacons[i].phase) > 0.25 ? 0xff2b2b : 0x3f0a0a);
-    for (let i = 0; i < RF.radars.length; i++) RF.radars[i].group.rotation.y += RF.radars[i].speed * (dt || 0.016);
-    if (RF.waterMesh) RF.waterMesh.position.y = -1.25 + Math.sin(_wt * 1.4) * 0.08;
+    return { x: cx, z: cz, hit };
   };
-  console.log('[Ridgefront 3D] Realism v5 Part 1 world.js loaded — walled airport, 2 gates, enclosed towers/HQ');
+
+  const INTERSECTIONS = [
+    { x: -120, z: 0, idx: 0 }, { x: 120, z: 0, idx: 1 }, { x: 376, z: 0, idx: 2 },
+    { x: -120, z: -110, idx: 3 }, { x: 120, z: -110, idx: 4 }, { x: -120, z: -220, idx: 5 },
+    { x: 120, z: -220, idx: 6 }, { x: -120, z: 160, idx: 7 }, { x: 120, z: 160, idx: 8 }
+  ];
+  const signalRefs = [], gateBarriers = [], beacons = [], approachLights = [];
+  let radarDish = null, fountainSpray = null, waterMesh = null, windsockMesh = null, worldBuilt = false;
+
+  RF.getLightState = function getLightState(axis, idx) {
+    const t = ((performance.now() * 0.001) + (idx || 0) * 1.7) % 14;
+    if (axis === 'x') return t < 5.5 ? 'green' : t < 7.0 ? 'yellow' : 'red';
+    return (t >= 7.0 && t < 12.5) ? 'green' : t >= 12.5 ? 'yellow' : 'red';
+  };
+
+  const matCache = {};
+  function getMat(key, factory) { if (!matCache[key]) matCache[key] = factory(); return matCache[key]; }
+
+  function makeAsphaltTex(w, h) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#252932'; ctx.fillRect(0, 0, w, h);
+    const rng = createRng(88);
+    for (let i = 0; i < 600; i++) { const g = Math.floor(28 + rng() * 30); ctx.fillStyle = `rgb(${g},${g + 2},${g + 6})`; ctx.fillRect(rng() * w, rng() * h, 2, 2); }
+    const tex = new THREE.CanvasTexture(c); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; return tex;
+  }
+
+  function buildTerrainAndWater() {
+    const size = 1400, segs = 112;
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs); geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position, colors = new Float32Array(pos.count * 3), c = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i), vz = pos.getZ(i), vy = RF.baseTerrainY(vx, vz); pos.setY(i, vy);
+      if (vy < -0.5) c.setHex(0x3a4942); else if (Math.abs(vx) < RIVER_HALF_W + 10) c.setHex(0x6e6550);
+      else if (vy > 18) c.setHex(0x4b5563); else if (vy > 7) c.setHex(0x3f6234); else c.setHex(0x2d5a27);
+      colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3)); geo.computeVertexNormals();
+    const terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.02 }));
+    terrain.receiveShadow = true; RF.scene.add(terrain);
+
+    const waterGeo = new THREE.PlaneGeometry(RIVER_HALF_W * 2 + 12, size, 8, 24); waterGeo.rotateX(-Math.PI / 2);
+    waterMesh = new THREE.Mesh(waterGeo, new THREE.MeshStandardMaterial({ color: '#1e6091', roughness: 0.16, metalness: 0.62, transparent: true, opacity: 0.86 }));
+    waterMesh.position.y = -0.85; RF.scene.add(waterMesh);
+  }
+
+  function addRoadStrip(x1, z1, x2, z2, width, hasCenterDouble) {
+    const dx = x2 - x1, dz = z2 - z1, len = Math.hypot(dx, dz), cx = (x1 + x2) * 0.5, cz = (z1 + z2) * 0.5;
+    const isEW = Math.abs(dx) >= Math.abs(dz), w = isEW ? len : width, d = isEW ? width : len;
+    const road = new THREE.Mesh(new THREE.BoxGeometry(w, 0.36, d), getMat('asphalt', () => new THREE.MeshStandardMaterial({ map: makeAsphaltTex(128, 128), roughness: 0.88, metalness: 0.05 })));
+    road.position.set(cx, ROAD_Y - 0.18, cz); road.receiveShadow = true; RF.scene.add(road);
+
+    const lineMat = getMat('white_line', () => new THREE.MeshBasicMaterial({ color: '#e2e8f0' }));
+    const yellowMat = getMat('yellow_line', () => new THREE.MeshBasicMaterial({ color: '#facc15' }));
+    for (const s of [-1, 1]) {
+      const sh = new THREE.Mesh(new THREE.BoxGeometry(isEW ? len : 0.24, 0.02, isEW ? 0.24 : len), lineMat);
+      sh.position.set(isEW ? cx : cx + s * (width * 0.5 - 0.65), ROAD_Y + 0.015, isEW ? cz + s * (width * 0.5 - 0.65) : cz);
+      RF.scene.add(sh);
+    }
+    if (hasCenterDouble) {
+      for (const s of [-0.26, 0.26]) {
+        const yLine = new THREE.Mesh(new THREE.BoxGeometry(isEW ? len : 0.18, 0.02, isEW ? 0.18 : len), yellowMat);
+        yLine.position.set(isEW ? cx : cx + s, ROAD_Y + 0.018, isEW ? cz + s : cz); RF.scene.add(yLine);
+      }
+    } else {
+      const dashCount = Math.floor(len / 9);
+      for (let i = 0; i < dashCount; i++) {
+        const t = (i + 0.5) / dashCount;
+        const dm = new THREE.Mesh(new THREE.BoxGeometry(isEW ? 4.2 : 0.2, 0.02, isEW ? 0.2 : 4.2), yellowMat);
+        dm.position.set(lerp(x1, x2, t), ROAD_Y + 0.018, lerp(z1, z2, t)); RF.scene.add(dm);
+      }
+    }
+    RF.registerDeck({ minX: cx - w * 0.5, maxX: cx + w * 0.5, minZ: cz - d * 0.5, maxZ: cz + d * 0.5, y: ROAD_Y });
+  }
+
+  function buildRoadsAndIntersections() {
+    addRoadStrip(-460, 0, 460, 0, 18, true);
+    addRoadStrip(-380, -220, 380, -220, 16, true);
+    addRoadStrip(-350, 160, 286, 160, 16, true);
+    addRoadStrip(-120, -330, -120, 270, 16, true);
+    addRoadStrip(120, -330, 120, 270, 16, true);
+    addRoadStrip(-260, -110, -120, -110, 14, false);
+    addRoadStrip(120, -110, 260, -110, 14, false);
+    addRoadStrip(376, 0, 376, 118, 14, true);
+
+    const lotMat = getMat('lot_mat', () => new THREE.MeshStandardMaterial({ color: '#323844', roughness: 0.9 }));
+    const whiteMat = getMat('white_line', () => new THREE.MeshBasicMaterial({ color: '#e2e8f0' }));
+    [{ x: -201, z: -24, w: 28, d: 18 }, { x: 201, z: -24, w: 28, d: 18 }, { x: -201, z: -238, w: 28, d: 16 }].forEach(l => {
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(l.w, 0.2, l.d), lotMat); pad.position.set(l.x, ROAD_Y - 0.12, l.z); pad.receiveShadow = true; RF.scene.add(pad);
+      for (let ox = -l.w * 0.4; ox <= l.w * 0.4; ox += 5) {
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.02, 5.2), whiteMat); stripe.position.set(l.x + ox, ROAD_Y + 0.015, l.z); RF.scene.add(stripe);
+      }
+    });
+
+    const poleMat = getMat('pole_dark', () => new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45, metalness: 0.7 }));
+    const housingGeo = new THREE.BoxGeometry(0.72, 1.85, 0.62);
+    INTERSECTIONS.forEach(inter => {
+      for (let k = -6; k <= 6; k += 2.2) {
+        const z1 = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.02, 0.72), whiteMat); z1.position.set(inter.x + 10.5, ROAD_Y + 0.02, inter.z + k);
+        const z2 = z1.clone(); z2.position.x = inter.x - 10.5;
+        const z3 = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.02, 3.2), whiteMat); z3.position.set(inter.x + k, ROAD_Y + 0.02, inter.z + 10.5);
+        const z4 = z3.clone(); z4.position.z = inter.z - 10.5;
+        RF.scene.add(z1, z2, z3, z4);
+      }
+      [{ cx: inter.x + 11.2, cz: inter.z + 11.2, axis: 'x' }, { cx: inter.x - 11.2, cz: inter.z - 11.2, axis: 'z' }].forEach(c => {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 7.2, 8), poleMat); pole.position.set(c.cx, ROAD_Y + 3.6, c.cz); RF.scene.add(pole);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(c.axis === 'x' ? 4.8 : 0.22, 0.22, c.axis === 'x' ? 0.22 : 4.8), poleMat);
+        arm.position.set(c.cx + (c.axis === 'x' ? -2.2 : 0), ROAD_Y + 6.9, c.cz + (c.axis === 'z' ? 2.2 : 0)); RF.scene.add(arm);
+        const box = new THREE.Mesh(housingGeo, poleMat); box.position.set(c.cx + (c.axis === 'x' ? -4.2 : 0), ROAD_Y + 6.0, c.cz + (c.axis === 'z' ? 4.2 : 0)); RF.scene.add(box);
+        const redM = new THREE.MeshBasicMaterial({ color: '#ef4444' }), yelM = new THREE.MeshBasicMaterial({ color: '#facc15' }), grnM = new THREE.MeshBasicMaterial({ color: '#22c55e' });
+        [0.54, 0, -0.54].forEach((oy, li) => {
+          const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), [redM, yelM, grnM][li]);
+          bulb.position.set(box.position.x + (c.axis === 'z' ? 0.32 : 0), box.position.y + oy, box.position.z + (c.axis === 'x' ? 0.32 : 0)); RF.scene.add(bulb);
+        });
+        signalRefs.push({ idx: inter.idx, axis: c.axis, redM, yelM, grnM });
+      });
+    });
+  }
+
+  function buildBridges() {
+    const steelMat = getMat('bridge_steel', () => new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.38, metalness: 0.58 }));
+    const cableMat = getMat('bridge_cable', () => new THREE.MeshBasicMaterial({ color: '#f1f5f9' }));
+    const redArchMat = getMat('bridge_arch', () => new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.36, metalness: 0.45 }));
+
+    [-26, 26].forEach(px => {
+      const p1 = new THREE.Mesh(new THREE.BoxGeometry(2.8, 34, 2.8), steelMat); p1.position.set(px, 14, -9.8);
+      const p2 = p1.clone(); p2.position.z = 9.8;
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 22), steelMat); beam.position.set(px, 28, 0);
+      RF.scene.add(p1, p2, beam);
+      for (let i = 1; i <= 5; i++) for (const s of [-1, 1]) for (const sz of [-9.4, 9.4]) {
+        RF.scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(px, 26 - i * 1.4, sz), new THREE.Vector3(px + s * i * 5.2, ROAD_Y + 0.5, sz)]), cableMat));
+      }
+    });
+    [-30, 30].forEach(px => {
+      for (const sz of [-8.8, 8.8]) { const p = new THREE.Mesh(new THREE.BoxGeometry(2.6, 38, 2.6), steelMat); p.position.set(px, 16, -220 + sz); RF.scene.add(p); }
+      const cr = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.2, 20), steelMat); cr.position.set(px, 31, -220); RF.scene.add(cr);
+    });
+    for (const sz of [-8.6, 8.6]) {
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(42, 1.35, 10, 32, Math.PI), redArchMat);
+      arch.position.set(0, ROAD_Y - 10, 160 + sz); RF.scene.add(arch);
+    }
+  }
+
+  function buildAutomatedGate(x, z, isWestGate) {
+    const postMat = getMat('gate_post', () => new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.45, metalness: 0.65 }));
+    const boothMat = getMat('booth', () => new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.55 }));
+    const armMat = getMat('arm_red', () => new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#7f1d1d', emissiveIntensity: 0.3 }));
+    const bx = isWestGate ? x + 5.5 : x + 10.5, bz = isWestGate ? z - 11.2 : z + 5.2;
+    const booth = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.6, 4.2), boothMat); booth.position.set(bx, ROAD_Y + 1.8, bz); booth.castShadow = true; RF.scene.add(booth);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.38, 5.0), postMat); roof.position.set(bx, ROAD_Y + 3.7, bz); RF.scene.add(roof);
+    RF.solidBox(bx, bz, 4.2, 4.2, 0, 5, 'building', 'Guard Booth');
+
+    const pivot = new THREE.Group();
+    pivot.position.set(isWestGate ? x + 0.5 : x - 6.8, ROAD_Y + 1.25, isWestGate ? z - 6.8 : z + 0.5);
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.5, 0.65), postMat); post.position.set(pivot.position.x, ROAD_Y + 0.75, pivot.position.z); RF.scene.add(post);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(isWestGate ? 0.22 : 12.2, 0.22, isWestGate ? 12.2 : 0.22), armMat);
+    arm.position.set(isWestGate ? 0 : 6.1, 0, isWestGate ? 6.1 : 0); pivot.add(arm); RF.scene.add(pivot);
+    gateBarriers.push({ x, z, pivot, isWestGate, angle: 0, wasOpen: false });
+  }
+
+  function buildAirportArmyBase() {
+    const concrete = getMat('base_conc', () => new THREE.MeshStandardMaterial({ color: '#8f969e', roughness: 0.88 }));
+    const wallMat = getMat('base_wall', () => new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.82 }));
+    const capMat = getMat('wall_cap', () => new THREE.MeshStandardMaterial({ color: '#27303f', roughness: 0.55, metalness: 0.5 }));
+    const armyMat = getMat('army_bldg', () => new THREE.MeshStandardMaterial({ color: '#586248', roughness: 0.82 }));
+    const hangarMat = getMat('hangar', () => new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.55, metalness: 0.45 }));
+    const glassMat = getMat('b_glass', () => new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.14, metalness: 0.82 }));
+    const hazardMat = getMat('hazard', () => new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.5 }));
+    const runwayMat = getMat('runway', () => new THREE.MeshStandardMaterial({ color: '#1e242c', roughness: 0.9 }));
+    const whiteMat = getMat('white_line', () => new THREE.MeshBasicMaterial({ color: '#e2e8f0' }));
+
+    const apron = new THREE.Mesh(new THREE.BoxGeometry(BASE.maxX - BASE.minX, 0.3, BASE.maxZ - BASE.minZ), concrete);
+    apron.position.set(BASE.cx, ROAD_Y - 0.15, BASE.cz); apron.receiveShadow = true; RF.scene.add(apron);
+    RF.registerDeck({ minX: BASE.minX, maxX: BASE.maxX, minZ: BASE.minZ, maxZ: BASE.maxZ, y: ROAD_Y, label: 'Airport Apron' });
+
+    const wallH = 5.4;
+    function addWallSeg(x1, z1, x2, z2) {
+      const dx = x2 - x1, dz = z2 - z1, w = Math.abs(dx) >= Math.abs(dz) ? Math.abs(dx) : 1.4, d = Math.abs(dx) >= Math.abs(dz) ? 1.4 : Math.abs(dz);
+      const cx = (x1 + x2) * 0.5, cz = (z1 + z2) * 0.5;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, wallH, d), wallMat); m.position.set(cx, ROAD_Y + wallH * 0.5, cz); m.castShadow = true; RF.scene.add(m);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.5, d + 0.2), capMat); cap.position.set(cx, ROAD_Y + wallH + 0.2, cz); RF.scene.add(cap);
+      RF.solidBox(cx, cz, w, d, 0, wallH + 2, 'wall', 'Airport Perimeter Wall');
+    }
+    addWallSeg(BASE.minX, BASE.minZ, BASE.minX, 148); addWallSeg(BASE.minX, 172, BASE.minX, BASE.maxZ);
+    addWallSeg(BASE.minX, BASE.minZ, 364, BASE.minZ); addWallSeg(388, BASE.minZ, BASE.maxX, BASE.minZ);
+    addWallSeg(BASE.maxX, BASE.minZ, BASE.maxX, BASE.maxZ); addWallSeg(BASE.minX, BASE.maxZ, BASE.maxX, BASE.maxZ);
+
+    buildAutomatedGate(BASE.minX, 160, true);
+    buildAutomatedGate(376, BASE.minZ, false);
+
+    [[BASE.minX + 6, BASE.minZ + 6], [BASE.maxX - 6, BASE.minZ + 6], [BASE.minX + 6, BASE.maxZ - 6], [BASE.maxX - 6, BASE.maxZ - 6]].forEach(([tx, tz]) => {
+      const legs = new THREE.Mesh(new THREE.BoxGeometry(4.6, 10, 4.6), capMat); legs.position.set(tx, ROAD_Y + 5, tz); RF.scene.add(legs);
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(6.2, 3.6, 6.2), glassMat); cab.position.set(tx, ROAD_Y + 11.8, tz); RF.scene.add(cab);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.65, 7.2), capMat); roof.position.set(tx, ROAD_Y + 13.8, tz); RF.scene.add(roof);
+      const bMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 8), bMat); bulb.position.set(tx, ROAD_Y + 14.5, tz); RF.scene.add(bulb);
+      beacons.push(bMat); RF.solidBox(tx, tz, 5.2, 5.2, 0, 15, 'tower', 'Watchtower');
+    });
+
+    [{ x: 322, z: 134, w: 30, d: 18, h: 11.5, name: 'Command HQ' }, { x: 306, z: 196, w: 22, d: 12, h: 6.5, name: 'Barracks A' }, { x: 306, z: 224, w: 22, d: 12, h: 6.5, name: 'Barracks B' }].forEach(b => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), armyMat); mesh.position.set(b.x, ROAD_Y + b.h * 0.5, b.z); mesh.castShadow = true; RF.scene.add(mesh);
+      const winBand = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.25, 2.2, b.d * 0.72), glassMat); winBand.position.set(b.x, ROAD_Y + b.h * 0.62, b.z); RF.scene.add(winBand);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, 0.6, b.d + 0.6), capMat); roof.position.set(b.x, ROAD_Y + b.h + 0.3, b.z); RF.scene.add(roof);
+      RF.solidBox(b.x, b.z, b.w, b.d, 0, b.h + 2, 'building', b.name);
+    });
+
+    [200, 246].forEach((hz, idx) => {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(28, 12.5, 28), hangarMat); body.position.set(352, ROAD_Y + 6.25, hz); body.castShadow = true; RF.scene.add(body);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.4, 26), hazardMat); stripe.position.set(366.12, ROAD_Y + 11.3, hz); RF.scene.add(stripe);
+      RF.solidBox(352, hz, 28, 28, 0, 13.5, 'building', `Hangar ${idx + 1}`);
+    });
+
+    const atcShaft = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.4, 22, 12), concrete); atcShaft.position.set(398, ROAD_Y + 11, 144); RF.scene.add(atcShaft);
+    const atcCab = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 5.2, 5.2, 12), glassMat); atcCab.position.set(398, ROAD_Y + 24.4, 144); RF.scene.add(atcCab);
+    const atcRoof = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 7.2, 0.9, 12), capMat); atcRoof.position.set(398, ROAD_Y + 27.2, 144); RF.scene.add(atcRoof);
+    RF.solidCyl(398, 144, 4.8, 0, 28, 'tower', 'ATC Radar Tower');
+    radarDish = new THREE.Group(); radarDish.position.set(398, ROAD_Y + 29.8, 144);
+    radarDish.add(new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.45, 3.2, 8), capMat));
+    const rBar = new THREE.Mesh(new THREE.BoxGeometry(8.6, 1.15, 0.45), hazardMat); rBar.position.y = 1.6; radarDish.add(rBar);
+    RF.scene.add(radarDish);
+
+    [304, 316].forEach(fx => {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 6.2, 16), concrete); tank.position.set(fx, ROAD_Y + 3.1, 312); RF.scene.add(tank);
+      RF.solidCyl(fx, 312, 4.4, 0, 7, 'tank', 'Fuel Tank');
+    });
+
+    const runway = new THREE.Mesh(new THREE.BoxGeometry(36, 0.14, 198), runwayMat); runway.position.set(432, ROAD_Y + 0.08, 225); runway.receiveShadow = true; RF.scene.add(runway);
+    for (let z = 136; z <= 314; z += 18) { const dash = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.02, 8.5), whiteMat); dash.position.set(432, ROAD_Y + 0.17, z); RF.scene.add(dash); }
+    const edgeMat = new THREE.MeshBasicMaterial({ color: '#f8fafc' });
+    for (let z = 128; z <= 322; z += 16) for (const s of [-17.5, 17.5]) { const l = new THREE.Mesh(new THREE.SphereGeometry(0.28, 6, 6), edgeMat); l.position.set(432 + s, ROAD_Y + 0.35, z); RF.scene.add(l); }
+    for (let i = 0; i < 6; i++) {
+      const aMat = new THREE.MeshBasicMaterial({ color: i < 2 ? '#22c55e' : '#f59e0b' });
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 8), aMat); b.position.set(432, ROAD_Y + 0.45, 326 + i * 2.1); RF.scene.add(b); approachLights.push(aMat);
+    }
+  }
+
+  function buildFlowerGarden() {
+    const cx = -295, cz = 155;
+    const turf = new THREE.Mesh(new THREE.BoxGeometry(86, 0.16, 68), new THREE.MeshStandardMaterial({ color: '#3b7a33', roughness: 0.92 }));
+    turf.position.set(cx, 0.08, cz); turf.receiveShadow = true; RF.scene.add(turf);
+    const stoneMat = getMat('stone_path', () => new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.85 }));
+    const p1 = new THREE.Mesh(new THREE.BoxGeometry(84, 0.22, 5.2), stoneMat); p1.position.set(cx, 0.12, cz);
+    const p2 = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.22, 66), stoneMat); p2.position.set(cx, 0.12, cz);
+    RF.scene.add(p1, p2);
+
+    const fBase = new THREE.Mesh(new THREE.CylinderGeometry(6.8, 7.2, 1.1, 20), stoneMat); fBase.position.set(cx, 0.65, cz); RF.scene.add(fBase);
+    const fWater = new THREE.Mesh(new THREE.CylinderGeometry(5.9, 5.9, 0.9, 20), new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.1, metalness: 0.65, transparent: true, opacity: 0.85 }));
+    fWater.position.set(cx, 0.86, cz); RF.scene.add(fWater);
+    const fSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.35, 3.6, 12), stoneMat); fSpire.position.set(cx, 2.3, cz); RF.scene.add(fSpire);
+    RF.solidCyl(cx, cz, 7.0, 0, 4, 'fountain', 'Garden Fountain');
+
+    const spPos = new Float32Array(48 * 3);
+    for (let i = 0; i < 48; i++) { const ang = (i / 48) * Math.PI * 2; spPos[i * 3] = cx + Math.cos(ang) * 1.4; spPos[i * 3 + 1] = 2.6 + (i % 4) * 0.45; spPos[i * 3 + 2] = cz + Math.sin(ang) * 1.4; }
+    const spGeo = new THREE.BufferGeometry(); spGeo.setAttribute('position', new THREE.BufferAttribute(spPos, 3));
+    fountainSpray = new THREE.Points(spGeo, new THREE.PointsMaterial({ color: '#e0f2fe', size: 0.36, transparent: true, opacity: 0.8 })); RF.scene.add(fountainSpray);
+
+    const woodMat = getMat('pergola_wood', () => new THREE.MeshStandardMaterial({ color: '#784c2c', roughness: 0.88 }));
+    [cx + 16, cx + 26, cx - 16, cx - 26].forEach(ax => {
+      for (const sz of [-3.4, 3.4]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.42, 4.4, 0.42), woodMat); p.position.set(ax, 2.2, cz + sz); RF.scene.add(p); }
+      const top = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.42, 7.6), woodMat); top.position.set(ax, 4.45, cz); RF.scene.add(top);
+    });
+
+    const rng = createRng(7711), fGeo = new THREE.DodecahedronGeometry(0.55, 0);
+    [0xfacc15, 0xf43f5e, 0xa855f7, 0xf97316, 0xec4899, 0x38bdf8].forEach(hex => {
+      const inst = new THREE.InstancedMesh(fGeo, new THREE.MeshStandardMaterial({ color: hex, roughness: 0.65 }), 55), m = new THREE.Matrix4();
+      for (let i = 0; i < 55; i++) {
+        let fx, fz; do { fx = cx + (rng() - 0.5) * 78; fz = cz + (rng() - 0.5) * 60; } while (Math.abs(fx - cx) < 4.5 || Math.abs(fz - cz) < 4.5);
+        m.makeTranslation(fx, 0.62 + rng() * 0.35, fz); inst.setMatrixAt(i, m);
+      }
+      inst.instanceMatrix.needsUpdate = true; RF.scene.add(inst);
+    });
+  }
+
+  function buildEastValleyJungle() {
+    const rng = createRng(3033), count = 115;
+    const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.42, 0.68, 7.2, 7), new THREE.MeshStandardMaterial({ color: '#4d3524', roughness: 0.92 }), count);
+    const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(3.8, 9.5, 8), new THREE.MeshStandardMaterial({ color: '#1f5b2c', roughness: 0.85 }), count);
+    const m = new THREE.Matrix4(); let placed = 0;
+    while (placed < count) {
+      const x = 286 + rng() * 182, z = -186 + rng() * 162; if (Math.abs(x - 376) < 16) continue;
+      const y = RF.baseTerrainY(x, z), sc = 0.8 + rng() * 0.65;
+      m.makeTranslation(x, y + 3.4 * sc, z); m.scale(new THREE.Vector3(sc, sc, sc)); trunks.setMatrixAt(placed, m);
+      m.makeTranslation(x, y + 8.6 * sc, z); m.scale(new THREE.Vector3(sc, sc, sc)); crowns.setMatrixAt(placed, m); placed++;
+    }
+    trunks.instanceMatrix.needsUpdate = true; crowns.instanceMatrix.needsUpdate = true; RF.scene.add(trunks, crowns);
+  }
+
+  function buildGrassTufts() {
+    const count = 2600, rng = createRng(5151);
+    const mesh = new THREE.InstancedMesh(new THREE.ConeGeometry(0.18, 0.85, 3), new THREE.MeshBasicMaterial({ color: '#3b7d31' }), count);
+    const m = new THREE.Matrix4(); let idx = 0, tries = 0;
+    while (idx < count && tries < count * 8) {
+      tries++;
+      const x = (rng() - 0.5) * 860, z = (rng() - 0.5) * 760;
+      if (Math.abs(x) < RIVER_HALF_W + 6 || inRoadCorridor(x, z, 2.2) || inAirportBase(x, z, 3) || inFlowerGarden(x, z, 2)) continue;
+      const y = RF.baseTerrainY(x, z), sc = 0.7 + rng() * 0.75;
+      m.makeTranslation(x, y + 0.32 * sc, z); m.scale(new THREE.Vector3(sc, sc, sc)); mesh.setMatrixAt(idx++, m);
+    }
+    mesh.count = idx; mesh.instanceMatrix.needsUpdate = true; RF.scene.add(mesh);
+  }
+
+  function buildAirportWindsockAndLamps() {
+    const poleMat = getMat('pole_dark', () => new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45, metalness: 0.7 }));
+    const lampMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+    const wsPole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 8.2, 8), poleMat); wsPole.position.set(406, ROAD_Y + 4.1, 186); RF.scene.add(wsPole);
+    windsockMesh = new THREE.Mesh(new THREE.ConeGeometry(0.85, 3.8, 8, 1, true), new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.65, side: THREE.DoubleSide }));
+    windsockMesh.rotation.z = Math.PI / 2; windsockMesh.position.set(408.1, ROAD_Y + 7.9, 186); RF.scene.add(windsockMesh);
+
+    for (let x = -380; x <= 380; x += 64) {
+      if (Math.abs(x) < 42) continue;
+      for (const sz of [-11.5, 11.5]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 6.8, 6), poleMat); pole.position.set(x, ROAD_Y + 3.4, sz);
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 2.2), poleMat); arm.position.set(x, ROAD_Y + 6.7, sz - Math.sign(sz) * 1.0);
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.26, 6, 6), lampMat); bulb.position.set(x, ROAD_Y + 6.55, sz - Math.sign(sz) * 1.9);
+        RF.scene.add(pole, arm, bulb);
+      }
+    }
+    [[292, 126], [460, 126], [292, 324], [460, 324], [292, 160], [376, 126]].forEach(([fx, fz]) => {
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 8.8, 6), poleMat); pole.position.set(fx, ROAD_Y + 4.4, fz);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.55, 0.4), lampMat); head.position.set(fx, ROAD_Y + 8.8, fz);
+      RF.scene.add(pole, head);
+    });
+  }
+
+  function buildWorld() {
+    if (worldBuilt || !RF.scene) return;
+    worldBuilt = true;
+    buildTerrainAndWater(); buildRoadsAndIntersections(); buildBridges();
+    buildAirportArmyBase(); buildFlowerGarden(); buildEastValleyJungle();
+    buildGrassTufts(); buildAirportWindsockAndLamps();
+  }
+
+  RF.updateWorld = function updateWorld(dt) {
+    dt = clamp(dt || 0.016, 0.001, 0.08);
+    if (!worldBuilt) buildWorld();
+    const t = performance.now() * 0.001;
+
+    for (let i = 0; i < signalRefs.length; i++) {
+      const s = signalRefs[i], st = RF.getLightState(s.axis, s.idx);
+      s.redM.color.setHex(st === 'red' ? 0xff3b30 : 0x3b1111);
+      s.yelM.color.setHex(st === 'yellow' ? 0xffd60a : 0x3d3309);
+      s.grnM.color.setHex(st === 'green' ? 0x30d158 : 0x0e3819);
+    }
+    if (radarDish) radarDish.rotation.y += dt * 1.35;
+    const blinkOn = Math.floor(t * 2) % 2 === 0;
+    for (let i = 0; i < beacons.length; i++) beacons[i].color.setHex(blinkOn ? 0xff3b30 : 0x5c1111);
+    const pulseIdx = Math.floor(t * 6) % Math.max(1, approachLights.length);
+    for (let i = 0; i < approachLights.length; i++) approachLights[i].color.setHex(i === pulseIdx ? 0xffffff : (i < 2 ? 0x22c55e : 0xf59e0b));
+
+    const pPos = getPlayerPos();
+    for (let i = 0; i < gateBarriers.length; i++) {
+      const g = gateBarriers[i];
+      let shouldOpen = !!(pPos && Math.hypot(pPos.x - g.x, pPos.z - g.z) < 18);
+      if (!shouldOpen && Array.isArray(RF.aiTraffic)) {
+        for (let j = 0; j < RF.aiTraffic.length; j++) {
+          const v = RF.aiTraffic[j];
+          if (v && v.mesh && Math.hypot(v.mesh.position.x - g.x, v.mesh.position.z - g.z) < 18) { shouldOpen = true; break; }
+        }
+      }
+      if (shouldOpen && !g.wasOpen) sfxPlay('gateBeep');
+      g.wasOpen = shouldOpen;
+      g.angle = lerp(g.angle, shouldOpen ? (g.isWestGate ? 1.42 : -1.42) : 0, dt * 4.5);
+      if (g.isWestGate) g.pivot.rotation.x = -g.angle; else g.pivot.rotation.z = -g.angle;
+    }
+
+    if (fountainSpray) { fountainSpray.rotation.y += dt * 0.9; fountainSpray.position.y = Math.sin(t * 4.0) * 0.28; }
+    if (windsockMesh) { windsockMesh.rotation.y = Math.sin(t * 1.2) * 0.18; windsockMesh.rotation.z = Math.PI / 2 - 0.08 + Math.sin(t * 3.4) * 0.06; }
+    if (waterMesh) waterMesh.position.y = -0.85 + Math.sin(t * 1.1) * 0.08;
+  };
+
+  if (RF.scene) buildWorld();
 })();
