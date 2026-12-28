@@ -6,17 +6,10 @@ Open-world 3D browser game built with Three.js and hosted free on GitHub Pages.
 
 ---
 
-## Latest Update: Android Auto-Switching Touch Controls ✅
+## Latest Update: 3-Part Realism v5 (Airport Walls, Realistic Humans & Smart Traffic)
 
-| Feature | Details | Status |
-| :--- | :--- | :--- |
-| **On-Foot Touch** | Left 360° thumb joystick · Right small `RUN` toggle + `JUMP` + `E` | Pushed ✅ |
-| **Driving Touch** | Auto-switches inside vehicles! Left `◄`/`►` steer · Right `GAS`, `BRK`, `EXIT`, `R` Repair | Pushed ✅ |
-| **Anti-Popup** | Blocks Android long-press `"Copy"` / text selection popup | Pushed ✅ |
-| **Toggle on PC** | Small `Touch` button at top-right to preview on desktop | Pushed ✅ |
-
-## Mega v3 Features (All Live ✅)
-- **Army Base Camp** (240m runway, twin hangars, HQ, barracks, watchtowers, fuel depot, 2 War Tanks, 2 Flyable Aeroplanes)
-- **Massive 3D Flower Garden** (6 flower types + gazebo & fountain) & **Dense East Jungle** (120+ trees)
-- **3 Cities** (`Metro City`, `Harbor City`, `Crestview Bay`), **4 named factories**, **2 basketball courts**, **2 football pitches**
-- **20 Live AI Traffic Vehicles** obeying red/yellow/green traffic lights + **TRUE OBB Player-vs-Vehicle solid collision** + **9-hit blast/explosion**
+| Part | Files Updated | Key Features | Status |
+| :--- | :--- | :--- | :--- |
+| **Realism Part 1** | `js/world.js`, `README.md` | **Fully walled Airport / Army Base** with **2 guarded gates + 2 connected paved roads**, enclosed Watchtowers, Command HQ, Barracks, Hangars with hazard stripes | Pushed ✅ |
+| **Realism Part 2** | `js/npcs.js`, `README.md` | Realistic non-anime human proportions, natural skin tones, realistic eyes/hair/clothing for Player & all 14 NPCs | Next up |
+| **Realism Part 3** | `js/vehicles.js`, `README.md` | **3 distinct realistic flyable planes** (Stealth Fighter Jet, Twin-Prop Cargo, Recon Plane), upgraded Cars/Bikes/Buses, **Smart AI traffic stopping for cars/humans/player + 2.2s pause after bumps** | Next up |
